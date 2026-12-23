@@ -4891,6 +4891,20 @@ impl<'a> Builder<'a> {
                         }
                     }
                 }
+                // F1 at a PowerPC return (`calls::power_float_returns`):
+                // where the ABIs return a floating-point result. Whether
+                // the return shows it is decided where it is printed
+                // (`emit::returned_under`).
+                if kind == ReturnKind::Register
+                    && self
+                        .instructions(block)
+                        .last()
+                        .is_some_and(|last| self.float_sites.returns.contains(&last.address))
+                    && let Some(var) = lookup("ppc_f1")
+                    && !result.iter().any(|(_, seen)| *seen == var)
+                {
+                    result.push((RetLoc::Vector(var), var));
+                }
                 // XMM0 at a return it reaches with a value nothing else
                 // shows (`FloatSites`).
                 if kind == ReturnKind::X86
