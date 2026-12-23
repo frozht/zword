@@ -697,6 +697,30 @@ impl Lifter {
                 }
                 return exact(effects);
             }
+            17 if m == "sc" => {
+                // PS3 LV2 / PowerPC syscall: volatile GPRs, CR0, XER, and
+                // memory may change; SP (r1), TOC (r2), and callee-saved GPRs
+                // stay intact.
+                let mut registers: Vec<String> = [0, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+                    .into_iter()
+                    .map(|r| self.names.gpr[r].to_owned())
+                    .collect();
+                registers.extend(CR_BITS[..4].iter().map(|&r| r.to_owned()));
+                registers.push(CA.to_owned());
+                registers.push(SO.to_owned());
+                registers.push(XER.to_owned());
+                return Some((
+                    LiftStatus::Partial,
+                    vec![Effect::BoundedOpaque {
+                        reason: "PowerPC sc syscall is not modelled".to_owned(),
+                        registers,
+                        segment_bases: Vec::new(),
+                        flags: false,
+                        direction_flag: false,
+                        memory: true,
+                    }],
+                ));
+            }
             30 => return self.rotate_double(word, compared),
             31 => return self.op31(word, instruction, compared),
             32..=45 | 58 | 62 => return self.memory_d(word, instruction),
@@ -1771,6 +1795,19 @@ impl Lifter {
                     vec![Effect::BoundedOpaque {
                         reason: format!("PowerPC {m} store-conditional is not modelled"),
                         registers: CR_BITS[..4].iter().map(|&r| r.to_owned()).collect(),
+                        segment_bases: Vec::new(),
+                        flags: false,
+                        direction_flag: false,
+                        memory: true,
+                    }],
+                ));
+            }
+            "dcbz" => {
+                return Some((
+                    LiftStatus::Partial,
+                    vec![Effect::BoundedOpaque {
+                        reason: "PowerPC dcbz cache-line zero is not modelled".to_owned(),
+                        registers: Vec::new(),
                         segment_bases: Vec::new(),
                         flags: false,
                         direction_flag: false,

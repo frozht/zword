@@ -59,10 +59,25 @@ pub(crate) fn lift_fp(instruction: &Insn, word: u32, variant: Variant) -> Lifted
         | "fctiwz" | "fctid" | "fctidz" | "fcfid" | "fcfids" => {
             lift_fp_arithmetic(instruction, word)
         }
-        // Unsigned conversions and round-to-integral stay explicit unknowns
-        // of their destination.
+        // Unsigned conversions, round-to-integral, and FPSCR read stay
+        // explicit unknowns of their destination.
         "fctiwu" | "fctiwuz" | "fctidu" | "fctiduz" | "fcfidu" | "fcfidus" | "frin" | "friz"
-        | "frip" | "frim" => lift_fp_bounded_dest(instruction, word),
+        | "frip" | "frim" | "mffs" => lift_fp_bounded_dest(instruction, word),
+        "mtfsf" => Some((
+            LiftStatus::Partial,
+            vec![Effect::BoundedOpaque {
+                reason: "PowerPC mtfsf FPSCR write is not modelled".to_owned(),
+                registers: if instruction.rc {
+                    cr_field_roots(1).into_iter().collect()
+                } else {
+                    Vec::new()
+                },
+                segment_bases: Vec::new(),
+                flags: false,
+                direction_flag: false,
+                memory: false,
+            }],
+        )),
         "fcmpu" | "fcmpo" => lift_fp_compare(instruction, word),
         _ => None,
     }
