@@ -961,7 +961,7 @@ fn valid_vector_lanes(bits: u16, lane_bits: u16) -> bool {
 
 fn direct_value_bits(value: &Value) -> Option<u16> {
     match value {
-        Value::Constant { bits, .. } => Some(*bits),
+        Value::Constant { bits, .. } | Value::Binary { bits, .. } => Some(*bits),
         Value::Read { location } => match location.as_ref() {
             Location::Register { slice } => Some(u16::from(slice.bits)),
             Location::Memory { bits, .. } => Some(*bits),

@@ -484,19 +484,43 @@ fn compare(t: u8, record: bool, value: Value) -> Lifted {
     let mut effects = vec![write_vr(t, value.clone())];
     if record {
         let cr6 = |bit: usize, value: Value| write_loc(reg(CR_BITS[24 + bit], 0, 1), value);
-        let test = |expected: Value| {
-            select(
+        // `SelectCondition::Compare` accepts 32/64-bit operands, so compare
+        // the two 64-bit halves of the 128-bit mask.
+        let half = |v: &Value, low_bit: u16| Value::Extend {
+            value: Box::new(if low_bit == 0 {
+                v.clone()
+            } else {
+                bin(
+                    BinaryOp::ShiftRight,
+                    v.clone(),
+                    constant(u64::from(low_bit), 128),
+                )
+            }),
+            signed: false,
+            bits: 64,
+        };
+        let test = |expected: u64| {
+            let hi = select(
                 MipsPredicate::Eq,
-                value.clone(),
-                expected,
+                half(&value, 64),
+                constant(expected, 64),
                 constant(1, 1),
                 constant(0, 1),
                 1,
-            )
+            );
+            let lo = select(
+                MipsPredicate::Eq,
+                half(&value, 0),
+                constant(expected, 64),
+                constant(1, 1),
+                constant(0, 1),
+                1,
+            );
+            binary(BinaryOp::And, hi, lo, 1)
         };
-        effects.push(cr6(0, test(ones128())));
+        effects.push(cr6(0, test(u64::MAX)));
         effects.push(cr6(1, constant(0, 1)));
-        effects.push(cr6(2, test(constant(0, 128))));
+        effects.push(cr6(2, test(0)));
         effects.push(cr6(3, constant(0, 1)));
     }
     Some((LiftStatus::Exact, effects))
