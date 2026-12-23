@@ -372,7 +372,50 @@ fn lift_memory(
         "lvebx" | "lvehx" | "lvewx" | "lvlx" | "lvrx" | "lvlxl" | "lvrxl" => {
             bounded(instruction, vec![VRS[usize::from(t)].to_owned()], false)
         }
-        "stvebx" | "stvehx" | "stvewx" | "stvlx" | "stvrx" | "stvlxl" | "stvrxl" => {
+        "stvewx" => {
+            let wide = u16::from(reg_names.bits);
+            let ea = binary(
+                BinaryOp::Add,
+                gpr_or_zero(reg_names, base),
+                gpr(reg_names, index),
+                wide,
+            );
+            let elem = binary(
+                BinaryOp::And,
+                binary(BinaryOp::ShiftRight, ea, constant(2, wide), wide),
+                constant(3, wide),
+                wide,
+            );
+            let word_lane = |i: u16| {
+                let idx = if variant.little_endian() { 3 - i } else { i };
+                lane(t, idx, 32)
+            };
+            let selected = (0..3u16).fold(word_lane(3), |acc, i| {
+                select(
+                    MipsPredicate::Eq,
+                    elem.clone(),
+                    constant(u64::from(i), wide),
+                    word_lane(i),
+                    acc,
+                    32,
+                )
+            });
+            let stored = if variant.little_endian() {
+                selected
+            } else {
+                Value::ByteSwap {
+                    value: Box::new(selected),
+                    bits: 32,
+                    lane_bits: 32,
+                }
+            };
+            let address = x_address(reg_names, base, index);
+            Some((
+                LiftStatus::Partial,
+                vec![write_loc(Location::Memory { address, bits: 32 }, stored)],
+            ))
+        }
+        "stvebx" | "stvehx" | "stvlx" | "stvrx" | "stvlxl" | "stvrxl" => {
             bounded(instruction, Vec::new(), true)
         }
         _ => None,

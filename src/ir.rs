@@ -4628,6 +4628,18 @@ pub(crate) fn power_defined_domain_partial(instruction: &InstructionIr) -> bool 
                     Location::Register { slice } if power_vector_index(&slice.root).is_some()
                 )
         ),
+        // `stvewx`: the 32-bit element store of a vector register, exact
+        // at a 4-byte aligned address (the hardware clears the low two bits).
+        [
+            Effect::Write {
+                destination: Location::Memory { address, bits: 32 },
+                value: Value::ByteSwap { bits: 32, .. },
+                ..
+            },
+        ] => address
+            .base
+            .as_ref()
+            .is_some_and(|slice| power_root(&slice.root)),
         _ => false,
     }
 }

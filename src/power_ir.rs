@@ -1623,9 +1623,19 @@ impl Lifter {
                 reg(self.names.ctr, 0, self.names.bits),
                 self.read(t),
             )]),
-            "mfcr" => {
-                // CR bit n is bit 31-n of the 32-bit image.
+            "mfcr" | "mfocrf" => {
+                // CR bit n is bit 31-n of the 32-bit image. On `mfocrf`,
+                // FXM bit 7-k selects CR field k (other bits are undefined,
+                // zeroed here).
+                let fields = if m == "mfocrf" {
+                    (word >> 12) & 255
+                } else {
+                    255
+                };
                 let value = (0..32_u8).fold(constant(0, 32), |acc, bit| {
+                    if fields & (0x80 >> (bit / 4)) == 0 {
+                        return acc;
+                    }
                     let placed = binary(
                         BinaryOp::ShiftLeft,
                         extend(read_loc(Self::cr_bit(bit)), 32, false),
@@ -1765,7 +1775,7 @@ impl Lifter {
                     }],
                 ));
             }
-            "mftb" | "mftbu" | "mfocrf" => {
+            "mftb" | "mftbu" => {
                 return Some((
                     LiftStatus::Partial,
                     vec![Effect::BoundedOpaque {
