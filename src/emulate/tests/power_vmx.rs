@@ -405,3 +405,80 @@ fn unmodelled_vector_instructions_bound_only_their_destination() {
     };
     assert!(registers.is_empty() && *memory);
 }
+
+#[test]
+fn widening_multiply_sum_unpack_and_pack() {
+    let mut machine = Machine::default();
+    let mut memory = memory();
+    // vmulouh
+    setv(&mut machine, 1, 0x0002_0003_0004_0005_0006_0007_ffff_0002);
+    setv(&mut machine, 2, 0x0001_0004_0001_0006_0001_0008_0001_0003);
+    run(&[vx(3, 1, 2, 72)], &mut machine, &mut memory);
+    assert_eq!(vr(&machine, 3), 0x0000_000c_0000_001e_0000_0038_0000_0006);
+    // vmulosh (odd signed halfwords: -3*4, 5*-6, -7*-8, -32768*2)
+    setv(&mut machine, 1, 0x0002_fffd_0004_0005_0006_fff9_0001_8000);
+    setv(&mut machine, 2, 0x0001_0004_0001_fffa_0001_fff8_0001_0002);
+    run(&[vx(4, 1, 2, 328)], &mut machine, &mut memory);
+    assert_eq!(vr(&machine, 4), 0xffff_fff4_ffff_ffe2_0000_0038_ffff_0000);
+    // vmsumuhm and vmsumshm
+    setv(&mut machine, 1, 0x0002_0003_0004_0005_ffff_0001_0000_0000);
+    setv(&mut machine, 2, 0x0004_0005_0006_0007_0002_0003_0000_0000);
+    setv(&mut machine, 6, 0x0000_0001_0000_0002_0000_0003_0000_0004);
+    run(
+        &[va(5, 1, 2, 6, 38), va(7, 1, 2, 6, 40)],
+        &mut machine,
+        &mut memory,
+    );
+    assert_eq!(vr(&machine, 5), 0x0000_0018_0000_003d_0002_0004_0000_0004);
+    assert_eq!(vr(&machine, 7), 0x0000_0018_0000_003d_0000_0004_0000_0004);
+    // vupkhsh and vupklsh
+    setv(&mut machine, 1, 0x0001_ffff_8000_7fff_0002_fffe_8001_7ffe);
+    run(
+        &[vx(3, 0, 1, 590), vx(4, 0, 1, 718)],
+        &mut machine,
+        &mut memory,
+    );
+    assert_eq!(vr(&machine, 3), 0x0000_0001_ffff_ffff_ffff_8000_0000_7fff);
+    assert_eq!(vr(&machine, 4), 0x0000_0002_ffff_fffe_ffff_8001_0000_7ffe);
+    // vpkuwus
+    setv(&mut machine, 1, 0x0000_0001_0000_ffff_0001_0000_ffff_ffff);
+    setv(&mut machine, 2, 0x0000_0000_0000_1234_8000_0000_0001_2345);
+    run(&[vx(3, 1, 2, 206)], &mut machine, &mut memory);
+    assert_eq!(vr(&machine, 3), 0x0001_ffff_ffff_ffff_0000_1234_ffff_ffff);
+    // vpkuhus
+    setv(&mut machine, 1, 0x0001_00ff_0100_ffff_0000_007f_0080_8000);
+    setv(&mut machine, 2, 0x0002_00fe_0101_fffe_0003_0004_0005_0006);
+    run(&[vx(4, 1, 2, 142)], &mut machine, &mut memory);
+    assert_eq!(vr(&machine, 4), 0x01ff_ffff_007f_80ff_02fe_ffff_0304_0506);
+    // vpkuhum
+    setv(&mut machine, 1, 0x1201_3402_5603_7804_9a05_bc06_de07_f008);
+    setv(&mut machine, 2, 0x1109_220a_330b_440c_550d_660e_770f_8810);
+    run(&[vx(5, 1, 2, 14)], &mut machine, &mut memory);
+    assert_eq!(vr(&machine, 5), 0x0102_0304_0506_0708_090a_0b0c_0d0e_0f10);
+}
+
+#[test]
+fn element_load_and_stores_follow_big_endian_lane_order() {
+    let mut machine = Machine::default();
+    let mut memory = memory();
+    machine.set("ppc_r3", u128::from(DATA));
+    machine.set("ppc_r4", 0x20);
+    setv(&mut machine, 1, A);
+    run(&[x31(1, 3, 4, 231)], &mut machine, &mut memory);
+    // lvewx v2, r3, r4 at +0x26 -> align_down 4 to +0x24, lane 1 = 0x04050607.
+    machine.set("ppc_r4", 0x26);
+    let lifted = run(&[x31(2, 3, 4, 71)], &mut machine, &mut memory);
+    assert_eq!(lifted[0].status, LiftStatus::Partial);
+    assert_eq!(vr(&machine, 2), 0x0000_0000_0405_0607_0000_0000_0000_0000);
+    // stvebx v1, r3, r4 at +0x45 -> element 5 = 0x05.
+    machine.set("ppc_r4", 0x45);
+    let lifted = run(&[x31(1, 3, 4, 135)], &mut machine, &mut memory);
+    assert_eq!(lifted[0].status, LiftStatus::Exact);
+    assert_eq!(memory.read_value(DATA + 0x45, 8).unwrap(), 0x05);
+    // stvehx v1, r3, r4 at +0x4a -> align_down 2, element 5 = 0x0a0b BE.
+    machine.set("ppc_r4", 0x4a);
+    let lifted = run(&[x31(1, 3, 4, 167)], &mut machine, &mut memory);
+    assert_eq!(lifted[0].status, LiftStatus::Exact);
+    assert_eq!(memory.read_value(DATA + 0x4a, 8).unwrap(), 0x0a);
+    assert_eq!(memory.read_value(DATA + 0x4b, 8).unwrap(), 0x0b);
+}

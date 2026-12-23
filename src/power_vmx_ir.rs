@@ -15,16 +15,19 @@
 //!   operations, `vsel`, `vsldoi`, `vsl`/`vsr`/`vslo`/`vsro`, the per-lane
 //!   shifts and rotates, `vsplt*`, `vspltis*`, the merges, equality and
 //!   ordered integer compares (with the CR6 summary of a record form),
-//!   integer maximum and minimum, and `lvsl`/`lvsr`.
-//! - Partial: `lvx`, `lvxl`, `stvx` and `stvxl` move the quadword at the
-//!   effective address as written. The hardware clears the low four bits of
-//!   the address, which a memory operand cannot express, so the modelled
-//!   domain is an aligned address.
-//! - Everything else that decodes as VMX (floating-point lanes, saturating
-//!   and widening arithmetic, packs, unpacks, `vperm`, the element and
-//!   Cell-unaligned transfers) is a tightly scoped `Effect::BoundedOpaque`:
-//!   only the destination vector register (and the CR6 bits of a record
-//!   form, or memory for a store) becomes unknown. VSCR is not tracked.
+//!   integer maximum and minimum, widening multiplies (`vmul*`),
+//!   `vmsumuhm`/`vmsumshm`, signed unpacks (`vupk*`), unsigned packs
+//!   (`vpkuhum`/`vpkuwum`/`vpkuhus`/`vpkuwus`), `lvsl`/`lvsr`, aligned
+//!   quadword loads/stores (`lvx`/`lvxl`/`stvx`/`stvxl`), Cell unaligned
+//!   loads (`lvlx`/`lvlxl`/`lvrx`/`lvrxl`), and element stores
+//!   (`stvebx`/`stvehx`/`stvewx`).
+//! - Partial: `lvewx` loads the naturally aligned 32-bit element into its
+//!   lane and zeroes the other three (undefined on hardware).
+//! - Everything else that decodes as VMX (`lvebx`/`lvehx`, `stvlx`/`stvrx`,
+//!   saturating integer adds/subtracts, remaining float estimates/compares)
+//!   is a tightly scoped `Effect::BoundedOpaque`: only the destination vector
+//!   register (and the CR6 bits of a record form, or memory for a store)
+//!   becomes unknown. VSCR is not tracked.
 
 use crate::ir::{
     BinaryOp, Effect, EffectiveAddress, EffectiveAddressParts, LiftStatus, Location, MipsPredicate,
@@ -298,6 +301,114 @@ pub(crate) fn lift_vmx(instruction: &Insn, word: u32, variant: Variant) -> Lifte
                 },
             )
         }
+        "vmuleub" | "vmuloub" | "vmulesb" | "vmulosb" | "vmuleuh" | "vmulouh" | "vmulesh"
+        | "vmulosh" => {
+            let src_w: u16 = if m.ends_with('b') { 8 } else { 16 };
+            let dst_w = src_w * 2;
+            let odd = m.as_bytes()[4] == b'o';
+            let signed = m.as_bytes()[5] == b's';
+            let count = 128 / dst_w;
+            let parts = (0..count)
+                .map(|i| {
+                    let idx = 2 * i + u16::from(odd);
+                    let lhs = Value::Extend {
+                        value: Box::new(lane(a, idx, src_w)),
+                        signed,
+                        bits: dst_w,
+                    };
+                    let rhs = Value::Extend {
+                        value: Box::new(lane(b, idx, src_w)),
+                        signed,
+                        bits: dst_w,
+                    };
+                    binary(BinaryOp::Multiply, lhs, rhs, dst_w)
+                })
+                .collect();
+            exact(join(parts, dst_w))
+        }
+        "vmsumuhm" | "vmsumshm" => {
+            let signed = m.as_bytes()[5] == b's';
+            let c = rc_field(word);
+            let parts = (0..4u16)
+                .map(|i| {
+                    let prod = |idx: u16| {
+                        let lhs = Value::Extend {
+                            value: Box::new(lane(a, idx, 16)),
+                            signed,
+                            bits: 32,
+                        };
+                        let rhs = Value::Extend {
+                            value: Box::new(lane(b, idx, 16)),
+                            signed,
+                            bits: 32,
+                        };
+                        binary(BinaryOp::Multiply, lhs, rhs, 32)
+                    };
+                    let sum = binary(BinaryOp::Add, prod(2 * i), prod(2 * i + 1), 32);
+                    binary(BinaryOp::Add, sum, lane(c, i, 32), 32)
+                })
+                .collect();
+            exact(join(parts, 32))
+        }
+        "vupkhsb" | "vupklsb" | "vupkhsh" | "vupklsh" => {
+            let src_w: u16 = if m.ends_with('b') { 8 } else { 16 };
+            let dst_w = src_w * 2;
+            let count = 128 / dst_w;
+            let first = if m.as_bytes()[4] == b'h' { 0 } else { count };
+            let parts = (0..count)
+                .map(|i| Value::Extend {
+                    value: Box::new(lane(b, first + i, src_w)),
+                    signed: true,
+                    bits: dst_w,
+                })
+                .collect();
+            exact(join(parts, dst_w))
+        }
+        "vpkuhum" | "vpkuwum" => {
+            let src_w: u16 = if m.as_bytes()[4] == b'h' { 16 } else { 32 };
+            let dst_w = src_w / 2;
+            let n = 128 / src_w;
+            let parts = (0..n)
+                .map(|i| Value::Extend {
+                    value: Box::new(lane(a, i, src_w)),
+                    signed: false,
+                    bits: dst_w,
+                })
+                .chain((0..n).map(|i| Value::Extend {
+                    value: Box::new(lane(b, i, src_w)),
+                    signed: false,
+                    bits: dst_w,
+                }))
+                .collect();
+            exact(join(parts, dst_w))
+        }
+        "vpkuhus" | "vpkuwus" => {
+            let src_w: u16 = if m.as_bytes()[4] == b'h' { 16 } else { 32 };
+            let dst_w = src_w / 2;
+            let max = (1u64 << dst_w) - 1;
+            let n = 128 / src_w;
+            let sat = |src: u8, i: u16| {
+                let v = lane(src, i, src_w);
+                let trunc = Value::Extend {
+                    value: Box::new(v.clone()),
+                    signed: false,
+                    bits: dst_w,
+                };
+                select(
+                    MipsPredicate::Ltu,
+                    constant(max, 32),
+                    extend(v, 32),
+                    constant(max, dst_w),
+                    trunc,
+                    dst_w,
+                )
+            };
+            let parts = (0..n)
+                .map(|i| sat(a, i))
+                .chain((0..n).map(|i| sat(b, i)))
+                .collect();
+            exact(join(parts, dst_w))
+        }
         "mfvscr" => bounded(instruction, vec![VRS[usize::from(t)].to_owned()], false),
         "mtvscr" => bounded(instruction, vec![VSCR.to_owned()], false),
         _ if m.starts_with('v') => {
@@ -406,9 +517,112 @@ fn lift_memory(
             };
             Some((LiftStatus::Exact, vec![write_vr(t, value)]))
         }
-        // Element loads write a destination that depends on the low address bits.
-        "lvebx" | "lvehx" | "lvewx" => {
-            bounded(instruction, vec![VRS[usize::from(t)].to_owned()], false)
+        // Element loads: the hardware loads the naturally aligned element into
+        // its lane; Power ISA leaves the remaining bytes undefined (zeroed here
+        // for determinism, so status stays Partial).
+        "lvewx" => {
+            let wide = u16::from(reg_names.bits);
+            let ea = binary(
+                BinaryOp::Add,
+                gpr_or_zero(reg_names, base),
+                gpr(reg_names, index),
+                wide,
+            );
+            let elem = binary(
+                BinaryOp::And,
+                binary(BinaryOp::ShiftRight, ea, constant(2, wide), wide),
+                constant(3, wide),
+                wide,
+            );
+            let mut address = x_address(reg_names, base, index);
+            address.align_down = 4;
+            let raw = read_loc(Location::Memory { address, bits: 32 });
+            let word_val = if variant.little_endian() {
+                raw
+            } else {
+                Value::ByteSwap {
+                    value: Box::new(raw),
+                    bits: 32,
+                    lane_bits: 32,
+                }
+            };
+            let parts = (0..4u16)
+                .map(|i| {
+                    let target = if variant.little_endian() { 3 - i } else { i };
+                    select(
+                        MipsPredicate::Eq,
+                        elem.clone(),
+                        constant(u64::from(target), wide),
+                        word_val.clone(),
+                        constant(0, 32),
+                        32,
+                    )
+                })
+                .collect();
+            Some((LiftStatus::Partial, vec![write_vr(t, join(parts, 32))]))
+        }
+        "lvebx" | "lvehx" => bounded(instruction, vec![VRS[usize::from(t)].to_owned()], false),
+        "stvebx" | "stvehx" => {
+            let elem_bytes: u8 = if m == "stvebx" { 1 } else { 2 };
+            let elem_bits = u16::from(elem_bytes) * 8;
+            let count = 128 / elem_bits;
+            let shift = if elem_bytes == 1 { 0 } else { 1 };
+            let wide = u16::from(reg_names.bits);
+            let ea = binary(
+                BinaryOp::Add,
+                gpr_or_zero(reg_names, base),
+                gpr(reg_names, index),
+                wide,
+            );
+            let elem = binary(
+                BinaryOp::And,
+                if shift == 0 {
+                    ea
+                } else {
+                    binary(BinaryOp::ShiftRight, ea, constant(shift, wide), wide)
+                },
+                constant(u64::from(count - 1), wide),
+                wide,
+            );
+            let elem_lane = |i: u16| {
+                let idx = if variant.little_endian() {
+                    count - 1 - i
+                } else {
+                    i
+                };
+                lane(t, idx, elem_bits)
+            };
+            let selected = (0..count - 1).fold(elem_lane(count - 1), |acc, i| {
+                select(
+                    MipsPredicate::Eq,
+                    elem.clone(),
+                    constant(u64::from(i), wide),
+                    elem_lane(i),
+                    acc,
+                    elem_bits,
+                )
+            });
+            let stored = if variant.little_endian() || elem_bits == 8 {
+                selected
+            } else {
+                Value::ByteSwap {
+                    value: Box::new(selected),
+                    bits: elem_bits,
+                    lane_bits: elem_bits,
+                }
+            };
+            let mut address = x_address(reg_names, base, index);
+            address.align_down = if elem_bytes == 1 { 0 } else { elem_bytes };
+            Some((
+                LiftStatus::Exact,
+                vec![write_loc(
+                    Location::Memory {
+                        address,
+                        bits: elem_bits,
+                    },
+                    stored,
+                )],
+            ))
         }
         "stvewx" => {
             let wide = u16::from(reg_names.bits);
@@ -454,9 +668,7 @@ fn lift_memory(
                 vec![write_loc(Location::Memory { address, bits: 32 }, stored)],
             ))
         }
-        "stvebx" | "stvehx" | "stvlx" | "stvrx" | "stvlxl" | "stvrxl" => {
-            bounded(instruction, Vec::new(), true)
-        }
+        "stvlx" | "stvrx" | "stvlxl" | "stvrxl" => bounded(instruction, Vec::new(), true),
         _ => None,
     }
 }
