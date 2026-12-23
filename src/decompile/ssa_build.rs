@@ -1431,6 +1431,17 @@ impl<S: Sink> Lower<'_, S> {
                 sum.ok_or(Stop::Internal("empty address"))?
             }
         };
+        let offset = if address.align_down != 0 {
+            if !address.align_down.is_power_of_two() || u16::from(address.align_down) > bits {
+                return Err(Stop::Malformed);
+            }
+            let align_mask = self
+                .sink
+                .constant(!(u128::from(address.align_down) - 1) & mask(bits), bits)?;
+            self.binary(BinaryOp::And, offset, align_mask)?
+        } else {
+            offset
+        };
         let Some(segment) = &address.segment else {
             return Ok(offset);
         };

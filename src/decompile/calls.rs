@@ -3202,10 +3202,20 @@ impl Frame {
                         }
                     }
                 }
-                // The parts of a stack address are not uses of it.
+                // The parts of a stack address (including `align_down` masks)
+                // are not uses of it.
                 Op::Bin(BinaryOp::Add | BinaryOp::Subtract, a, b)
                     if matches!(function.value(*b).op, Op::Const(_))
                         || matches!(function.value(*a).op, Op::Const(_)) => {}
+                Op::Bin(BinaryOp::And, a, b)
+                    if {
+                        let mask =
+                            super::hir::Const128::new(!15u128 & super::eval::mask(value.bits));
+                        let mask4 =
+                            super::hir::Const128::new(!3u128 & super::eval::mask(value.bits));
+                        matches!(function.value(*b).op, Op::Const(c) if c == mask || c == mask4)
+                            || matches!(function.value(*a).op, Op::Const(c) if c == mask || c == mask4)
+                    } => {}
                 op => op.for_each_operand(|operand| escape(&mut frame, operand)),
             }
         }

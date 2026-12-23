@@ -1466,7 +1466,24 @@ fn hide_saves(
             if pc_word != (root.as_str() == crate::ir::ARM32_PC_STORE) {
                 continue;
             }
-            let Some(offset) = entry_stack_offset(function, addr, sp) else {
+            // PowerPC `stvx` masks its effective address down to 16 bytes
+            // (`align_down: 16`); on a 16-byte-aligned frame slot that is
+            // the same stack offset.
+            let unmasked_addr = match (root.starts_with("ppc_v"), &function.value(addr).op) {
+                (true, Op::Bin(BinaryOp::And, a, b)) => {
+                    let bits = function.value(addr).bits;
+                    let mask = super::hir::Const128::new(!15u128 & super::eval::mask(bits));
+                    match (&function.value(*a).op, &function.value(*b).op) {
+                        (_, Op::Const(c)) if *c == mask => *a,
+                        (Op::Const(c), _) if *c == mask => *b,
+                        _ => addr,
+                    }
+                }
+                _ => addr,
+            };
+            let Some(offset) = entry_stack_offset(function, unmasked_addr, sp)
+                .filter(|offset| unmasked_addr == addr || offset.rem_euclid(16) == 0)
+            else {
                 continue;
             };
             let power = matches!(

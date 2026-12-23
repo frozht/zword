@@ -2100,6 +2100,7 @@ mod tests {
                 displacement: 0,
                 address_bits: 64,
                 absolute: Some(0x1000),
+                align_down: 0,
             });
             let effect = write(
                 "dst",
@@ -2207,6 +2208,7 @@ mod tests {
                 displacement: 0,
                 address_bits: 64,
                 absolute: Some(0x1000),
+                align_down: 0,
             }),
             bits: 64,
         };
@@ -2505,6 +2507,7 @@ mod tests {
                 displacement: 0,
                 address_bits: 64,
                 absolute: Some(address),
+                align_down: 0,
             }),
             bits: 64,
         }

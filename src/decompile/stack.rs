@@ -432,6 +432,9 @@ impl<'a> Resolver<'a> {
                 if *bits == u16::from(width) && address.address_bits == width =>
             {
                 let id = self.base(address, binding)?;
+                if address.align_down != 0 {
+                    return None;
+                }
                 Some(self.resolve(id, depth)?.add(address.displacement))
             }
             Value::Binary {

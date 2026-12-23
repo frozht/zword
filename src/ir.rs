@@ -1280,6 +1280,7 @@ impl std::fmt::Debug for EffectiveAddress {
             displacement,
             address_bits,
             absolute,
+            align_down,
         } = &*self.0;
         formatter
             .debug_struct("EffectiveAddress")
@@ -1292,6 +1293,7 @@ impl std::fmt::Debug for EffectiveAddress {
             .field("displacement", displacement)
             .field("address_bits", address_bits)
             .field("absolute", absolute)
+            .field("align_down", align_down)
             .finish()
     }
 }
@@ -1317,6 +1319,14 @@ pub struct EffectiveAddressParts {
     pub address_bits: u8,
     /// A fixed address before segmentation, such as a resolved RIP-relative address.
     pub absolute: Option<u64>,
+    /// When nonzero (a power of two, e.g. 4 or 16), clear the low bits of the
+    /// computed offset (`offset & !(align_down - 1)`) before segmentation.
+    #[serde(default, skip_serializing_if = "is_zero_u8")]
+    pub align_down: u8,
+}
+
+fn is_zero_u8(value: &u8) -> bool {
+    *value == 0
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -4484,6 +4494,7 @@ pub(crate) fn r5900_quadword_address_valid(value: &Value) -> bool {
         || address.segment.is_some()
         || address.index.is_some()
         || address.index_signed
+        || address.align_down != 0
         || address.scale != 1
     {
         return false;
@@ -4561,6 +4572,7 @@ pub(crate) fn r5900_float_memory_partial(instruction: &InstructionIr) -> bool {
         || address.segment.is_some()
         || address.index.is_some()
         || address.index_signed
+        || address.align_down != 0
         || address.scale != 1
     {
         return false;
@@ -6448,6 +6460,7 @@ fn stack_memory(bits: u16, displacement: i64) -> Location {
             displacement,
             address_bits: 64,
             absolute: None,
+            align_down: 0,
         }),
         bits,
     }
@@ -6903,6 +6916,7 @@ fn decode_address(
             displacement: 0,
             address_bits: 64,
             absolute: Some(instruction.ip_rel_memory_address()),
+            align_down: 0,
         }));
     }
     let base = match instruction.memory_base() {
@@ -6931,6 +6945,7 @@ fn decode_address(
             displacement: 0,
             address_bits,
             absolute: Some(absolute),
+            align_down: 0,
         }));
     }
     let address_bits = base.as_ref().or(index.as_ref())?.bits;
@@ -6944,6 +6959,7 @@ fn decode_address(
         displacement: instruction.memory_displacement64() as i64,
         address_bits,
         absolute: None,
+        align_down: 0,
     }))
 }
 
@@ -7265,6 +7281,7 @@ mod tests {
                 displacement: 0,
                 address_bits: 64,
                 absolute: Some(address),
+                align_down: 0,
             })
         };
         // sub rax, fs:[28h] (64 48 2b 04 25 28 00 00 00): the stack
@@ -7790,6 +7807,7 @@ mod tests {
                         displacement: 0,
                         address_bits: 64,
                         absolute: Some(0x100a),
+                        align_down: 0,
                     }),
                     bits: 8,
                 },

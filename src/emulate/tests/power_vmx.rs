@@ -303,13 +303,41 @@ fn quadword_memory_is_big_endian_and_partial() {
         &mut machine,
         &mut memory,
     );
-    assert!(lifted.iter().all(|i| i.status == LiftStatus::Partial));
+    assert!(lifted.iter().all(|i| i.status == LiftStatus::Exact));
     assert_eq!(vr(&machine, 2), A);
     assert_eq!(vr(&machine, 5), 0);
     let first = memory.read_value(DATA + 0x20, 8).unwrap();
     assert_eq!(first, 0x00, "byte 0 of the quadword is element 0, the MSB");
     let last = memory.read_value(DATA + 0x2f, 8).unwrap();
     assert_eq!(last, 0x0f);
+
+    // Unaligned lvx masks low 4 bits; lvlx shifts left by sh bytes; lvrx shifts
+    // right by 16-sh bytes (or yields 0 when sh == 0).
+    machine.set("ppc_r4", 0x23);
+    let lifted = run(
+        &[
+            x31(6, 3, 4, 103), // lvx v6, r3, r4 (aligned to +0x20)
+            x31(7, 3, 4, 519), // lvlx v7, r3, r4 (sh = 3)
+            x31(8, 3, 4, 551), // lvrx v8, r3, r4 (sh = 3)
+        ],
+        &mut machine,
+        &mut memory,
+    );
+    assert!(lifted.iter().all(|i| i.status == LiftStatus::Exact));
+    assert_eq!(vr(&machine, 6), A);
+    assert_eq!(vr(&machine, 7), A << 24);
+    assert_eq!(vr(&machine, 8), A >> (13 * 8));
+
+    // lvrx with sh == 0 yields 0.
+    machine.set("ppc_r4", 0x20);
+    run(&[x31(9, 3, 4, 551)], &mut machine, &mut memory);
+    assert_eq!(vr(&machine, 9), 0);
+
+    // stvewx at +0x35 (align_down 4 -> +0x34, element 1 = 0x04050607).
+    machine.set("ppc_r4", 0x35);
+    let lifted = run(&[x31(1, 3, 4, 199)], &mut machine, &mut memory);
+    assert_eq!(lifted[0].status, LiftStatus::Exact);
+    assert_eq!(memory.read_value(DATA + 0x34, 32).unwrap(), 0x0706_0504);
 }
 
 #[test]

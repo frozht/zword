@@ -2057,6 +2057,11 @@ impl Expression<'_> {
             terms.join(" + ")
         };
         let offset = format!("wrap{}({offset})", address.address_bits);
+        let offset = if address.align_down != 0 {
+            format!("({offset} & ~{})", address.align_down - 1)
+        } else {
+            offset
+        };
         if let Some(segment) = &address.segment {
             let base = self.read(&Variable::SegmentBase {
                 segment: segment.clone(),

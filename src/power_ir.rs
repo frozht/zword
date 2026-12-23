@@ -444,6 +444,7 @@ impl Lifter {
             displacement,
             address_bits: self.names.bits,
             absolute,
+            align_down: 0,
         })
     }
 
@@ -461,6 +462,7 @@ impl Lifter {
                 displacement: 0,
                 address_bits: self.names.bits,
                 absolute: None,
+                align_down: 0,
             });
         }
         EffectiveAddress::from(EffectiveAddressParts {
@@ -473,6 +475,7 @@ impl Lifter {
             displacement: 0,
             address_bits: self.names.bits,
             absolute: None,
+            align_down: 0,
         })
     }
 

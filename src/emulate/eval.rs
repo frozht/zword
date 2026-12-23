@@ -459,6 +459,9 @@ impl<'m, 'r, 'a> Exec<'m, 'r, 'a> {
             }
         };
         let mut linear = (offset & mask(u16::from(address.address_bits))) as u64;
+        if address.align_down != 0 && address.align_down.is_power_of_two() {
+            linear &= !(u64::from(address.align_down) - 1);
+        }
         if let Some(segment) = &address.segment {
             let base = match segment.as_str() {
                 "fs" => self.machine.fs_base,

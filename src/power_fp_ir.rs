@@ -572,6 +572,7 @@ fn d_address(
         displacement,
         address_bits: reg_names.bits,
         absolute,
+        align_down: 0,
     })
 }
 
@@ -588,6 +589,7 @@ fn x_address(reg_names: &'static Names, base: u8, index: u8) -> EffectiveAddress
             displacement: 0,
             address_bits: reg_names.bits,
             absolute: None,
+            align_down: 0,
         });
     }
     EffectiveAddress::from(EffectiveAddressParts {
@@ -604,6 +606,7 @@ fn x_address(reg_names: &'static Names, base: u8, index: u8) -> EffectiveAddress
         displacement: 0,
         address_bits: reg_names.bits,
         absolute: None,
+        align_down: 0,
     })
 }
 

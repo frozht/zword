@@ -324,18 +324,57 @@ fn lift_memory(
     let index = rb(word);
     match m {
         "lvx" | "lvxl" => {
-            let address = x_address(reg_names, base, index);
+            let mut address = x_address(reg_names, base, index);
+            address.align_down = 16;
             Some((
-                LiftStatus::Partial,
+                LiftStatus::Exact,
                 vec![write_vr(t, load_quad(variant, address))],
             ))
         }
         "stvx" | "stvxl" => {
-            let address = x_address(reg_names, base, index);
+            let mut address = x_address(reg_names, base, index);
+            address.align_down = 16;
             Some((
-                LiftStatus::Partial,
+                LiftStatus::Exact,
                 vec![store_quad(variant, address, read_vr(t))],
             ))
+        }
+        "lvlx" | "lvlxl" | "lvrx" | "lvrxl" => {
+            let wide = u16::from(reg_names.bits);
+            let ea = binary(
+                BinaryOp::Add,
+                gpr_or_zero(reg_names, base),
+                gpr(reg_names, index),
+                wide,
+            );
+            let sh = binary(BinaryOp::And, ea, constant(15, wide), wide);
+            let sh_bits = extend(
+                binary(BinaryOp::ShiftLeft, sh.clone(), constant(3, wide), wide),
+                128,
+            );
+            let mut address = x_address(reg_names, base, index);
+            address.align_down = 16;
+            let raw = load_quad(variant, address);
+            // Cell `lvlx`: shift left by `sh` bytes (zero-filled right).
+            // Cell `lvrx`: if `sh == 0` -> 0, else shift right by `16 - sh` bytes (zero-filled left).
+            let shifted = if matches!(m, "lvlx" | "lvlxl") {
+                bin(BinaryOp::ShiftLeft, raw, sh_bits)
+            } else {
+                let right_bytes = binary(BinaryOp::Subtract, constant(16, wide), sh.clone(), wide);
+                let right_bits = extend(
+                    binary(BinaryOp::ShiftLeft, right_bytes, constant(3, wide), wide),
+                    128,
+                );
+                select(
+                    MipsPredicate::Eq,
+                    sh,
+                    constant(0, wide),
+                    constant(0, 128),
+                    bin(BinaryOp::ShiftRight, raw, right_bits),
+                    128,
+                )
+            };
+            Some((LiftStatus::Exact, vec![write_vr(t, shifted)]))
         }
         "lvsl" | "lvsr" => {
             let wide = u16::from(reg_names.bits);
@@ -367,9 +406,8 @@ fn lift_memory(
             };
             Some((LiftStatus::Exact, vec![write_vr(t, value)]))
         }
-        // Element and Cell-unaligned loads write a destination that
-        // depends on the low address bits.
-        "lvebx" | "lvehx" | "lvewx" | "lvlx" | "lvrx" | "lvlxl" | "lvrxl" => {
+        // Element loads write a destination that depends on the low address bits.
+        "lvebx" | "lvehx" | "lvewx" => {
             bounded(instruction, vec![VRS[usize::from(t)].to_owned()], false)
         }
         "stvewx" => {
@@ -409,9 +447,10 @@ fn lift_memory(
                     lane_bits: 32,
                 }
             };
-            let address = x_address(reg_names, base, index);
+            let mut address = x_address(reg_names, base, index);
+            address.align_down = 4;
             Some((
-                LiftStatus::Partial,
+                LiftStatus::Exact,
                 vec![write_loc(Location::Memory { address, bits: 32 }, stored)],
             ))
         }
@@ -610,6 +649,7 @@ fn x_address(reg_names: &'static Names, base: u8, index: u8) -> EffectiveAddress
         displacement: 0,
         address_bits: reg_names.bits,
         absolute: None,
+        align_down: 0,
     })
 }
 
