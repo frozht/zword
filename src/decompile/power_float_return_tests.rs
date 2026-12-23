@@ -80,3 +80,11 @@ fn a_callee_saved_vector_register_save_is_not_shown() {
     assert!(text.contains("saves of ppc_v27 not shown"), "{text}");
     assert!(!text.contains("uint128_t"), "{text}");
 }
+
+#[test]
+fn what_a_call_left_in_f1_is_not_a_float_return() {
+    // lfs f1,0(r3); bl +0x100; blr
+    let text = text(&[LFS_F1_R3, BL, BLR]);
+    assert!(!text.contains("__result_ppc_f1"), "{text}");
+    assert!(!text.contains("/*double*/"), "{text}");
+}

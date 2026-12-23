@@ -28,7 +28,7 @@
 
 use crate::ir::{
     BinaryOp, Effect, EffectiveAddress, EffectiveAddressParts, LiftStatus, Location, MipsPredicate,
-    PackedBinaryOp, RegisterSlice, SelectCondition, Value,
+    PackedBinaryOp, PowerVectorOp, RegisterSlice, SelectCondition, Value,
 };
 use crate::power::{Insn, Op, Variant};
 use crate::power_ir::{CR_BITS, Names, names};
@@ -226,6 +226,77 @@ pub(crate) fn lift_vmx(instruction: &Insn, word: u32, variant: Variant) -> Lifte
                 })
                 .collect();
             exact(join(parts, w))
+        }
+        "vaddfp" | "vsubfp" | "vmaxfp" | "vminfp" => {
+            let op = match m {
+                "vaddfp" => PowerVectorOp::FloatAdd,
+                "vsubfp" => PowerVectorOp::FloatSubtract,
+                "vmaxfp" => PowerVectorOp::FloatMaximum,
+                _ => PowerVectorOp::FloatMinimum,
+            };
+            exact(Value::PowerVector {
+                op,
+                operands: vec![read_vr(a), read_vr(b)],
+            })
+        }
+        "vmaddfp" | "vnmsubfp" => {
+            let op = if m == "vmaddfp" {
+                PowerVectorOp::FloatMultiplyAdd
+            } else {
+                PowerVectorOp::FloatNegatedMultiplySubtract
+            };
+            // Operand order is (a, c, b): a * c + b or -(a * c - b).
+            exact(Value::PowerVector {
+                op,
+                operands: vec![read_vr(a), read_vr(rc_field(word)), read_vr(b)],
+            })
+        }
+        "vrefp" | "vrsqrtefp" | "vrfin" | "vrfiz" | "vrfip" | "vrfim" => {
+            let op = match m {
+                "vrefp" => PowerVectorOp::FloatReciprocalEstimate,
+                "vrsqrtefp" => PowerVectorOp::FloatReciprocalSqrtEstimate,
+                "vrfin" => PowerVectorOp::FloatRoundNearest,
+                "vrfiz" => PowerVectorOp::FloatRoundTowardZero,
+                "vrfip" => PowerVectorOp::FloatRoundPlusInfinity,
+                _ => PowerVectorOp::FloatRoundMinusInfinity,
+            };
+            exact(Value::PowerVector {
+                op,
+                operands: vec![read_vr(b)],
+            })
+        }
+        "vcfsx" | "vcfux" | "vctsxs" | "vctuxs" => {
+            // In VX-form `v* vT, vB, UIMM`, the 5-bit scale is in field A.
+            let scale = a & 31;
+            let op = match m {
+                "vcfsx" => PowerVectorOp::FromSigned { scale },
+                "vcfux" => PowerVectorOp::FromUnsigned { scale },
+                "vctsxs" => PowerVectorOp::ToSignedSaturate { scale },
+                _ => PowerVectorOp::ToUnsignedSaturate { scale },
+            };
+            exact(Value::PowerVector {
+                op,
+                operands: vec![read_vr(b)],
+            })
+        }
+        "vperm" => exact(Value::PowerVector {
+            op: PowerVectorOp::Permute,
+            operands: vec![read_vr(a), read_vr(b), read_vr(rc_field(word))],
+        }),
+        "vcmpeqfp" | "vcmpgefp" | "vcmpgtfp" => {
+            let op = match m {
+                "vcmpeqfp" => PowerVectorOp::FloatCompareEqual,
+                "vcmpgefp" => PowerVectorOp::FloatCompareGreaterEqual,
+                _ => PowerVectorOp::FloatCompareGreater,
+            };
+            compare(
+                t,
+                rc,
+                Value::PowerVector {
+                    op,
+                    operands: vec![read_vr(a), read_vr(b)],
+                },
+            )
         }
         "mfvscr" => bounded(instruction, vec![VRS[usize::from(t)].to_owned()], false),
         "mtvscr" => bounded(instruction, vec![VSCR.to_owned()], false),

@@ -2163,6 +2163,11 @@ impl Expression<'_> {
                     operands.iter().map(|operand| self.value(operand)).collect();
                 format!("aarch64_{}({})", op.name(), operands.join(", "))
             }
+            Value::PowerVector { op, operands } => {
+                let operands: Vec<String> =
+                    operands.iter().map(|operand| self.value(operand)).collect();
+                format!("ppc_{}({})", op.mnemonic(), operands.join(", "))
+            }
             Value::PowerFloat {
                 op,
                 single,

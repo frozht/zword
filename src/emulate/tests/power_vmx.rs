@@ -331,13 +331,7 @@ fn permute_control_vectors() {
 
 #[test]
 fn unmodelled_vector_instructions_bound_only_their_destination() {
-    let cases: [(u32, &str); 5] = [
-        (va(3, 1, 2, 4, 46), "vmaddfp"),
-        (vx(3, 1, 2, 10), "vaddfp"),
-        (va(3, 1, 2, 4, 43), "vperm"),
-        (vx(3, 0, 2, 842), "vcfsx"),
-        (vx(3, 1, 2, 512), "vaddubs"),
-    ];
+    let cases: [(u32, &str); 1] = [(vx(3, 1, 2, 512), "vaddubs")];
     for (word, name) in cases {
         let lifted = lift(&[word]);
         assert_eq!(lifted[0].status, LiftStatus::Partial, "{name}");
@@ -354,6 +348,16 @@ fn unmodelled_vector_instructions_bound_only_their_destination() {
         };
         assert_eq!(registers, &["ppc_v3"], "{name}");
         assert!(!memory && !flags, "{name}");
+    }
+    // Floating-point lane ops, vperm, and vcfsx lift to Exact PowerVector values.
+    for (word, name) in [
+        (va(3, 1, 2, 4, 46), "vmaddfp"),
+        (vx(3, 1, 2, 10), "vaddfp"),
+        (va(3, 1, 2, 4, 43), "vperm"),
+        (vx(3, 0, 2, 842), "vcfsx"),
+    ] {
+        let lifted = lift(&[word]);
+        assert_eq!(lifted[0].status, LiftStatus::Exact, "{name}");
     }
     // A record-form float compare also bounds CR6; a Cell unaligned store
     // bounds memory and no register.

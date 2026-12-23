@@ -821,7 +821,11 @@ fn power_f1_lane(
         return None;
     }
     match &function.value(value).op {
-        Op::LiveIn(_) | Op::Unknown { .. } => None,
+        // F1 as the function received it, unknown, or what a call left
+        // there: none of these is a value this function made for its
+        // return (`bl f; blr` returns whatever `f` does, which the
+        // integer result already shows).
+        Op::LiveIn(_) | Op::Unknown { .. } | Op::CallResult { .. } | Op::Result { .. } => None,
         Op::Phi { inputs, .. } if depth < 4 && inputs.len() <= 16 => {
             let mut lane = None;
             for &(_, input) in inputs.iter() {

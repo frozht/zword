@@ -1058,6 +1058,7 @@ impl Machine {
             Value::Aarch64Aes { .. } => 128,
             Value::Aarch64Intrinsic { op, .. } => op.result_bits(),
             Value::PowerFloat { op, .. } => op.result_bits(),
+            Value::PowerVector { .. } => 128,
             Value::PackedBinary {
                 op: PackedBinaryOp::CompareEqual | PackedBinaryOp::AddPairs,
                 bits,

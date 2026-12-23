@@ -453,6 +453,9 @@ pub enum ValueOp {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         single: bool,
     },
+    /// `Value::PowerVector`: arguments are the operands in order; a 128-bit
+    /// result.
+    PowerVector { op: crate::ir::PowerVectorOp },
 }
 
 /// An operation without a first-class `Op`. LDG retains its known input

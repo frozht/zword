@@ -1453,6 +1453,15 @@ pub enum Value {
         single: bool,
         operands: Vec<Value>,
     },
+    /// A PowerPC vector (VMX) operation on whole 128-bit registers (see
+    /// [`PowerVectorOp`] for the operands). The result is 128 bits. Element
+    /// 0 is the most significant word or byte, as the architecture numbers
+    /// it. FPSCR-like state (VSCR) is not tracked: non-Java mode and
+    /// saturation flags are outside the model.
+    PowerVector {
+        op: PowerVectorOp,
+        operands: Vec<Value>,
+    },
     /// Evaluate both inputs in the pre-instruction state, then return the
     /// chosen input. In particular, a CMOV's memory input is loaded even
     /// when its condition is false.
@@ -3242,6 +3251,118 @@ impl PowerFloatOp {
 /// needs.
 pub(crate) fn power_float_valid(op: PowerFloatOp, operands: &[Value]) -> bool {
     operands.len() == op.operand_count()
+}
+
+/// A PowerPC vector (VMX) operation ([`Value::PowerVector`]), as Power ISA
+/// Book I (Vector Facility) defines the instruction. Every operand and the
+/// result is a whole 128-bit vector register, four single-precision lanes
+/// for the float operations. Operands are listed in the order the
+/// instruction prints them (`vD, vA, vC, vB` becomes `a, c, b`).
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum PowerVectorOp {
+    /// vaddfp: a + b per lane.
+    FloatAdd,
+    /// vsubfp: a - b per lane.
+    FloatSubtract,
+    /// vmaddfp: a * c + b per lane, rounded once (operands a, c, b).
+    FloatMultiplyAdd,
+    /// vnmsubfp: -(a * c - b) per lane (operands a, c, b).
+    FloatNegatedMultiplySubtract,
+    /// vmaxfp.
+    FloatMaximum,
+    /// vminfp.
+    FloatMinimum,
+    /// vrefp: the reciprocal estimate of b.
+    FloatReciprocalEstimate,
+    /// vrsqrtefp: the reciprocal square root estimate of b.
+    FloatReciprocalSqrtEstimate,
+    /// vrfin: b rounded to the nearest integral value, ties to even.
+    FloatRoundNearest,
+    /// vrfiz: toward zero.
+    FloatRoundTowardZero,
+    /// vrfip: toward positive infinity.
+    FloatRoundPlusInfinity,
+    /// vrfim: toward negative infinity.
+    FloatRoundMinusInfinity,
+    /// vcfsx: each signed word of b divided by 2^scale, as a float.
+    FromSigned { scale: u8 },
+    /// vcfux: as `FromSigned`, unsigned.
+    FromUnsigned { scale: u8 },
+    /// vctsxs: each float of b times 2^scale, toward zero, saturated to a
+    /// signed word (a NaN is zero).
+    ToSignedSaturate { scale: u8 },
+    /// vctuxs: as `ToSignedSaturate`, unsigned.
+    ToUnsignedSaturate { scale: u8 },
+    /// vperm: byte i of the result is byte (c[i] & 31) of the 32 bytes a
+    /// then b (operands a, b, c).
+    Permute,
+    /// vcmpeqfp: each word is all ones where a == b, otherwise zero.
+    FloatCompareEqual,
+    /// vcmpgefp: a >= b.
+    FloatCompareGreaterEqual,
+    /// vcmpgtfp: a > b.
+    FloatCompareGreater,
+}
+
+impl PowerVectorOp {
+    /// The number of operands.
+    pub(crate) fn operand_count(self) -> usize {
+        match self {
+            Self::FloatMultiplyAdd | Self::FloatNegatedMultiplySubtract | Self::Permute => 3,
+            Self::FloatAdd
+            | Self::FloatSubtract
+            | Self::FloatMaximum
+            | Self::FloatMinimum
+            | Self::FloatCompareEqual
+            | Self::FloatCompareGreaterEqual
+            | Self::FloatCompareGreater => 2,
+            _ => 1,
+        }
+    }
+
+    /// The instruction's mnemonic.
+    pub(crate) fn mnemonic(self) -> &'static str {
+        match self {
+            Self::FloatAdd => "vaddfp",
+            Self::FloatSubtract => "vsubfp",
+            Self::FloatMultiplyAdd => "vmaddfp",
+            Self::FloatNegatedMultiplySubtract => "vnmsubfp",
+            Self::FloatMaximum => "vmaxfp",
+            Self::FloatMinimum => "vminfp",
+            Self::FloatReciprocalEstimate => "vrefp",
+            Self::FloatReciprocalSqrtEstimate => "vrsqrtefp",
+            Self::FloatRoundNearest => "vrfin",
+            Self::FloatRoundTowardZero => "vrfiz",
+            Self::FloatRoundPlusInfinity => "vrfip",
+            Self::FloatRoundMinusInfinity => "vrfim",
+            Self::FromSigned { .. } => "vcfsx",
+            Self::FromUnsigned { .. } => "vcfux",
+            Self::ToSignedSaturate { .. } => "vctsxs",
+            Self::ToUnsignedSaturate { .. } => "vctuxs",
+            Self::Permute => "vperm",
+            Self::FloatCompareEqual => "vcmpeqfp",
+            Self::FloatCompareGreaterEqual => "vcmpgefp",
+            Self::FloatCompareGreater => "vcmpgtfp",
+        }
+    }
+
+    /// The immediate of a conversion.
+    pub(crate) fn scale(self) -> Option<u8> {
+        match self {
+            Self::FromSigned { scale }
+            | Self::FromUnsigned { scale }
+            | Self::ToSignedSaturate { scale }
+            | Self::ToUnsignedSaturate { scale } => Some(scale),
+            _ => None,
+        }
+    }
+}
+
+/// Whether a [`Value::PowerVector`] has the operand count its operation
+/// needs and an immediate of 5 bits.
+pub(crate) fn power_vector_valid(op: PowerVectorOp, operands: &[Value]) -> bool {
+    operands.len() == op.operand_count() && op.scale().is_none_or(|scale| scale < 32)
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]

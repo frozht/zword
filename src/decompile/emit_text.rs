@@ -2659,7 +2659,7 @@ impl Printer<'_> {
     /// The operation of a value, parenthesised when it binds looser than
     /// `min`.
     fn operation(&mut self, line: &mut Line, id: ValueId, min: u8) {
-        if self.power_float_expression(line, id, min) {
+        if self.power_float_expression(line, id, min) || self.swapped_constant(line, id) {
             return;
         }
         let function = self.function;
@@ -3000,6 +3000,9 @@ impl Printer<'_> {
                         Some(IntrinsicDef::Value {
                             op: super::hir::ValueOp::PowerFloat { op, single },
                         }) => format!("__ppc_{}", op.mnemonic(*single)),
+                        Some(IntrinsicDef::Value {
+                            op: super::hir::ValueOp::PowerVector { op },
+                        }) => format!("__ppc_{}", op.mnemonic()),
                         Some(IntrinsicDef::Value { op }) => format!("__{}_{bits}", label(op)),
                         _ => "__invalid_intrinsic".to_owned(),
                     };
@@ -3028,6 +3031,43 @@ impl Printer<'_> {
                 Basis::Unknown,
             ),
         }
+    }
+
+    /// The byte swap of a constant (big-endian code stores constants
+    /// through one) as the constant it is.
+    fn swapped_constant(&mut self, line: &mut Line, id: ValueId) -> bool {
+        let function = self.function;
+        let value = function.value(id);
+        let Op::Intrinsic { name, args } = &value.op else {
+            return false;
+        };
+        let Some(IntrinsicDef::Value {
+            op: super::hir::ValueOp::ByteSwap { lane_bits },
+        }) = function.intrinsics.get(*name as usize)
+        else {
+            return false;
+        };
+        let [arg] = args.as_ref() else {
+            return false;
+        };
+        let Op::Const(constant) = function.value(*arg).op else {
+            return false;
+        };
+        let bits = value.bits;
+        if *lane_bits != bits
+            || function.value(*arg).bits != bits
+            || !matches!(bits, 16 | 32 | 64 | 128)
+        {
+            return false;
+        }
+        let swapped = constant.get().swap_bytes() >> (128 - u32::from(bits));
+        let text = if swapped < 10 {
+            swapped.to_string()
+        } else {
+            format!("{swapped:#x}")
+        };
+        self.token(line, &text, TokenKind::Literal, value.origin, value.basis);
+        true
     }
 
     /// An operand of a PowerPC floating-point operation: a floating-point

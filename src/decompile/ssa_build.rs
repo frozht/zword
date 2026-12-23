@@ -1808,6 +1808,17 @@ impl<S: Sink> Lower<'_, S> {
                     op.result_bits(),
                 )
             }
+            Value::PowerVector { op, operands } => {
+                if !crate::ir::power_vector_valid(*op, operands) {
+                    return Err(Stop::Malformed);
+                }
+                let mut args = Vec::with_capacity(operands.len());
+                for operand in operands {
+                    let operand = self.value(operand, depth)?;
+                    args.push(self.fit(operand, 128)?);
+                }
+                self.value_op(ValueOp::PowerVector { op: *op }, &args, 128)
+            }
             // A PowerPC float operation: one pure value of its operands. A
             // comparison is the relation (`Op::FloatCmp`) of the two operands
             // that the compare intrinsic holds, one CR bit of fcmpu/fcmpo.
@@ -2969,6 +2980,12 @@ fn value_reads<'a>(
             }
             Value::PowerFloat { op, operands, .. } => {
                 if !crate::ir::power_float_valid(*op, operands) {
+                    return Err(Stop::Malformed);
+                }
+                pending.extend(operands.iter());
+            }
+            Value::PowerVector { op, operands } => {
+                if !crate::ir::power_vector_valid(*op, operands) {
                     return Err(Stop::Malformed);
                 }
                 pending.extend(operands.iter());

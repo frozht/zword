@@ -29,7 +29,7 @@
 
 use crate::ir::{
     BinaryOp, Effect, EffectiveAddress, EffectiveAddressParts, LiftStatus, Location, PowerFloatOp,
-    RegisterSlice, Value,
+    PowerVectorOp, RegisterSlice, Value,
 };
 use crate::power::{Insn, Op, Variant};
 use crate::power_ir::{CR_BITS, FPRS, Names, names};
@@ -421,6 +421,117 @@ pub(crate) fn evaluate(op: PowerFloatOp, single: bool, values: &[u64]) -> Option
         F::CompareEqual => Some(u64::from(double(0) == double(1))),
         F::CompareUnordered => Some(u64::from(double(0).is_nan() || double(1).is_nan())),
         _ => None,
+    }
+}
+
+/// The 128-bit result of a vector operation on whole registers, for the
+/// operations the host's IEEE-754 arithmetic defines exactly (round to
+/// nearest even). Lane 0 is the most significant word. `None` for the
+/// estimates and for any lane that is a NaN, an infinity produced from
+/// finite inputs aside, or (to stay clear of VSCR[NJ]) a denormal input:
+/// those results are the architecture's own.
+pub(crate) fn evaluate_vector(op: PowerVectorOp, values: &[u128]) -> Option<u128> {
+    use PowerVectorOp as V;
+    if values.len() != op.operand_count() {
+        return None;
+    }
+    let word = |value: u128, lane: usize| (value >> (96 - 32 * lane)) as u32;
+    let float = |value: u128, lane: usize| f32::from_bits(word(value, lane));
+    // Inputs that leave the result to the architecture.
+    let plain = |x: f32| !x.is_nan() && !(x != 0.0 && x.is_subnormal());
+    let lanes = |function: &dyn Fn(usize) -> Option<u32>| -> Option<u128> {
+        let mut result = 0u128;
+        for lane in 0..4 {
+            result |= u128::from(function(lane)?) << (96 - 32 * lane);
+        }
+        Some(result)
+    };
+    let checked = |x: f32| (!x.is_nan() && !(x != 0.0 && x.is_subnormal())).then(|| x.to_bits());
+    let binary = |f: &dyn Fn(f32, f32) -> f32| {
+        lanes(&|lane| {
+            let (a, b) = (float(values[0], lane), float(values[1], lane));
+            if !plain(a) || !plain(b) {
+                return None;
+            }
+            checked(f(a, b))
+        })
+    };
+    let unary = |f: &dyn Fn(f32) -> f32| {
+        lanes(&|lane| {
+            let b = float(values[0], lane);
+            if !plain(b) {
+                return None;
+            }
+            checked(f(b))
+        })
+    };
+    let compare = |f: &dyn Fn(f32, f32) -> bool| {
+        lanes(&|lane| {
+            let (a, b) = (float(values[0], lane), float(values[1], lane));
+            if !plain(a) || !plain(b) {
+                return None;
+            }
+            Some(if f(a, b) { u32::MAX } else { 0 })
+        })
+    };
+    match op {
+        V::FloatAdd => binary(&|a, b| a + b),
+        V::FloatSubtract => binary(&|a, b| a - b),
+        V::FloatMaximum => binary(&f32::max),
+        V::FloatMinimum => binary(&f32::min),
+        V::FloatMultiplyAdd | V::FloatNegatedMultiplySubtract => lanes(&|lane| {
+            let (a, c, b) = (
+                float(values[0], lane),
+                float(values[1], lane),
+                float(values[2], lane),
+            );
+            if !plain(a) || !plain(b) || !plain(c) {
+                return None;
+            }
+            checked(if op == V::FloatMultiplyAdd {
+                a.mul_add(c, b)
+            } else {
+                -a.mul_add(c, -b)
+            })
+        }),
+        V::FloatRoundNearest => unary(&f32::round_ties_even),
+        V::FloatRoundTowardZero => unary(&f32::trunc),
+        V::FloatRoundPlusInfinity => unary(&f32::ceil),
+        V::FloatRoundMinusInfinity => unary(&f32::floor),
+        V::FromSigned { scale } => lanes(&|lane| {
+            let x = f64::from(word(values[0], lane) as i32) / f64::from(1u32 << scale);
+            Some((x as f32).to_bits())
+        }),
+        V::FromUnsigned { scale } => lanes(&|lane| {
+            let x = f64::from(word(values[0], lane)) / f64::from(1u32 << scale);
+            Some((x as f32).to_bits())
+        }),
+        V::ToSignedSaturate { scale } => lanes(&|lane| {
+            let x = float(values[0], lane);
+            plain(x).then(|| (f64::from(x) * f64::from(1u32 << scale)) as i32 as u32)
+        }),
+        V::ToUnsignedSaturate { scale } => lanes(&|lane| {
+            let x = float(values[0], lane);
+            plain(x).then(|| (f64::from(x) * f64::from(1u32 << scale)) as u32)
+        }),
+        V::Permute => {
+            let bytes: [u8; 32] = {
+                let mut bytes = [0u8; 32];
+                bytes[..16].copy_from_slice(&values[0].to_be_bytes());
+                bytes[16..].copy_from_slice(&values[1].to_be_bytes());
+                bytes
+            };
+            let control = values[2].to_be_bytes();
+            let mut result = [0u8; 16];
+            for (byte, select) in result.iter_mut().zip(control) {
+                *byte = bytes[usize::from(select & 31)];
+            }
+            Some(u128::from_be_bytes(result))
+        }
+        V::FloatCompareEqual => compare(&|a, b| a == b),
+        V::FloatCompareGreaterEqual => compare(&|a, b| a >= b),
+        V::FloatCompareGreater => compare(&|a, b| a > b),
+        V::FloatReciprocalEstimate | V::FloatReciprocalSqrtEstimate => None,
     }
 }
 
@@ -857,6 +968,99 @@ mod tests {
         assert_eq!(evaluate(F::Add, false, &[nan, bits(1.0)]), None);
         assert_eq!(evaluate(F::ReciprocalEstimate, true, &[bits(2.0)]), None);
         assert_eq!(evaluate(F::Add, false, &[bits(1.0)]), None);
+    }
+
+    #[test]
+    fn evaluates_vector_operations_lane_by_lane() {
+        use PowerVectorOp as V;
+        let pack = |lanes: [f32; 4]| {
+            lanes
+                .iter()
+                .fold(0u128, |acc, lane| (acc << 32) | u128::from(lane.to_bits()))
+        };
+        let a = pack([1.0, 2.0, -3.0, 0.5]);
+        let b = pack([0.5, 4.0, 1.0, 0.25]);
+        assert_eq!(
+            evaluate_vector(V::FloatAdd, &[a, b]),
+            Some(pack([1.5, 6.0, -2.0, 0.75]))
+        );
+        assert_eq!(
+            evaluate_vector(V::FloatSubtract, &[a, b]),
+            Some(pack([0.5, -2.0, -4.0, 0.25]))
+        );
+        // a * c + b, the operands in the order a, c, b (c = b here).
+        assert_eq!(
+            evaluate_vector(V::FloatMultiplyAdd, &[a, b, b]),
+            Some(pack([1.0, 12.0, -2.0, 0.375]))
+        );
+        // -(a * c - b) with c = b: the first lane is -(0.5 - 0.5) = -0.0.
+        assert_eq!(
+            evaluate_vector(V::FloatNegatedMultiplySubtract, &[a, b, b]),
+            Some(pack([-0.0, -4.0, 4.0, 0.125]))
+        );
+        assert_eq!(
+            evaluate_vector(V::FloatMaximum, &[a, b]),
+            Some(pack([1.0, 4.0, 1.0, 0.5]))
+        );
+        let x = pack([1.5, -1.5, 2.5, -0.4]);
+        assert_eq!(
+            evaluate_vector(V::FloatRoundNearest, &[x]),
+            Some(pack([2.0, -2.0, 2.0, -0.0]))
+        );
+        assert_eq!(
+            evaluate_vector(V::FloatRoundTowardZero, &[x]),
+            Some(pack([1.0, -1.0, 2.0, -0.0]))
+        );
+        assert_eq!(
+            evaluate_vector(V::FloatRoundPlusInfinity, &[x]),
+            Some(pack([2.0, -1.0, 3.0, -0.0]))
+        );
+        assert_eq!(
+            evaluate_vector(V::FloatRoundMinusInfinity, &[x]),
+            Some(pack([1.0, -2.0, 2.0, -1.0]))
+        );
+        // vcfsx / vctsxs with a scale of 2: words 8, -6, 0, 1 are 2.0,
+        // -1.5, 0.0, 0.25.
+        let words = (8u128 << 96) | (u128::from((-6i32) as u32) << 64) | 1u128;
+        assert_eq!(
+            evaluate_vector(V::FromSigned { scale: 2 }, &[words]),
+            Some(pack([2.0, -1.5, 0.0, 0.25]))
+        );
+        let big = pack([1e30, -1e30, f32::NAN, 2.9]);
+        assert_eq!(
+            evaluate_vector(V::ToSignedSaturate { scale: 0 }, &[big]),
+            None
+        );
+        let big = pack([1e30, -1e30, 0.0, 2.9]);
+        assert_eq!(
+            evaluate_vector(V::ToSignedSaturate { scale: 0 }, &[big]),
+            Some((0x7fff_ffffu128 << 96) | (0x8000_0000u128 << 64) | 2)
+        );
+        assert_eq!(
+            evaluate_vector(V::ToUnsignedSaturate { scale: 1 }, &[big]),
+            Some((0xffff_ffffu128 << 96) | 5)
+        );
+        // Comparisons give a mask per word: a > b in words 0 and 3.
+        assert_eq!(
+            evaluate_vector(V::FloatCompareGreater, &[a, b]),
+            Some((u128::from(u32::MAX) << 96) | u128::from(u32::MAX))
+        );
+        assert_eq!(
+            evaluate_vector(V::FloatCompareEqual, &[a, a]),
+            Some(u128::MAX)
+        );
+        // vperm picks bytes of a then b.
+        let low: u128 = 0x0001_0203_0405_0607_0809_0a0b_0c0d_0e0f;
+        let high: u128 = 0x1011_1213_1415_1617_1819_1a1b_1c1d_1e1f;
+        let reverse: u128 = 0x1f1e_1d1c_1b1a_1918_1716_1514_1312_1110;
+        assert_eq!(
+            evaluate_vector(V::Permute, &[low, high, reverse]),
+            Some(0x1f1e_1d1c_1b1a_1918_1716_1514_1312_1110)
+        );
+        // A NaN lane and the estimates are not evaluated.
+        let nan = pack([f32::NAN, 1.0, 1.0, 1.0]);
+        assert_eq!(evaluate_vector(V::FloatAdd, &[nan, a]), None);
+        assert_eq!(evaluate_vector(V::FloatReciprocalEstimate, &[a]), None);
     }
 
     #[test]

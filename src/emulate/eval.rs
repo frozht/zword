@@ -514,6 +514,7 @@ impl<'m, 'r, 'a> Exec<'m, 'r, 'a> {
             Value::MultiplyHigh { .. } => 64,
             Value::Aarch64Intrinsic { op, .. } => op.result_bits(),
             Value::PowerFloat { op, .. } => op.result_bits(),
+            Value::PowerVector { .. } => 128,
             other => {
                 return Err(Stop::Unmodeled(format!(
                     "value {} is not evaluated",
@@ -690,6 +691,18 @@ impl<'m, 'r, 'a> Exec<'m, 'r, 'a> {
                 }
                 crate::ir::aarch64_intrinsic::evaluate(*op, &values)
                     .ok_or_else(|| Stop::Unmodeled("malformed AArch64 intrinsic".to_owned()))?
+            }
+            Value::PowerVector { op, operands } => {
+                if !crate::ir::power_vector_valid(*op, operands) {
+                    return Err(Stop::Unmodeled("malformed PowerPC vector".to_owned()));
+                }
+                let mut values = Vec::with_capacity(operands.len());
+                for operand in operands {
+                    values.push(self.value(operand)? & mask(128));
+                }
+                crate::power_fp_ir::evaluate_vector(*op, &values).ok_or_else(|| {
+                    Stop::Unmodeled("PowerPC vector result is not evaluated".to_owned())
+                })?
             }
             Value::PowerFloat {
                 op,
@@ -2669,6 +2682,7 @@ fn value_name(value: &Value) -> &'static str {
         Value::Aarch64Aes { .. } => "aarch64_aes",
         Value::Aarch64Intrinsic { .. } => "aarch64_intrinsic",
         Value::PowerFloat { .. } => "power_float",
+        Value::PowerVector { .. } => "power_vector",
         Value::Select { .. } => "select",
     }
 }

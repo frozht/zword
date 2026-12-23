@@ -1689,6 +1689,12 @@ fn value_reads_each<'a>(
                 }
                 pending.extend(operands.iter());
             }
+            Value::PowerVector { op, operands } => {
+                if !crate::ir::power_vector_valid(*op, operands) {
+                    return Err(SsaIssue::SourceSchema);
+                }
+                pending.extend(operands.iter());
+            }
             Value::ReadMemoryLanes {
                 address,
                 bits,

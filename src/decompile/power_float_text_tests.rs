@@ -57,3 +57,15 @@ fn a_float_that_is_stored_as_integer_bits_keeps_the_call_style() {
     assert!(text.contains("__ppc_"), "{text}");
     assert!(!text.contains("float v"), "{text}");
 }
+
+#[test]
+fn a_constant_stored_through_the_big_endian_swap_prints_as_the_constant() {
+    // li r4, 0; stw r4, 0(r3); stw r4, 4(r3); li r5, 1; stw r5, 8(r3); blr
+    let li_r4_0: &[u8] = &[0x38, 0x80, 0x00, 0x00];
+    let stw_r4_0: &[u8] = &[0x90, 0x83, 0x00, 0x00];
+    let stw_r4_4: &[u8] = &[0x90, 0x83, 0x00, 0x04];
+    let li_r5_1: &[u8] = &[0x38, 0xa0, 0x00, 0x01];
+    let stw_r5_8: &[u8] = &[0x90, 0xa3, 0x00, 0x08];
+    let text = text(&[li_r4_0, stw_r4_0, stw_r4_4, li_r5_1, stw_r5_8, BLR]);
+    assert!(!text.contains("__byte_swap"), "{text}");
+}
