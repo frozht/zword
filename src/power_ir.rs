@@ -699,6 +699,9 @@ impl Lifter {
             32..=45 | 58 | 62 => return self.memory_d(word, instruction),
             46 | 47 => return self.multiple(word),
             50 | 51 | 54 | 55 => return self.float_memory(word, instruction),
+            48 | 49 | 52 | 53 | 59 | 63 => {
+                return crate::power_fp_ir::lift_fp(instruction, word, self.variant);
+            }
             _ => {}
         }
         let _ = (r, m);
@@ -1740,6 +1743,9 @@ impl Lifter {
                     write_loc(reg(CA, 0, 1), flag(XER_CA_BIT)),
                 ])
             }
+            "lfsx" | "lfsux" | "stfsx" | "stfsux" | "lfiwax" | "lfiwzx" | "stfiwx" => {
+                return crate::power_fp_ir::lift_fp(instruction, word, self.variant);
+            }
             "stwcx." | "stdcx." | "stbcx." | "sthcx." => {
                 return Some((
                     LiftStatus::Partial,
@@ -2089,15 +2095,20 @@ mod tests {
             lifted[0].effects[0],
             Effect::RegisterReturn { .. }
         ));
-        // fadd f1, f1, f2 is named, not guessed.
+        // fadd f1, f1, f2 is the scalar floating-point operation of f1 and f2.
         let lifted = lift_words(Variant::Ppc64Le, &[(0xfc21_102a, "next")]);
-        assert_eq!(lifted[0].status, LiftStatus::Opaque);
-        assert_eq!(
-            lifted[0].effects,
-            [Effect::Opaque {
-                reason: "PowerPC fadd is not modelled".into()
+        assert_eq!(lifted[0].status, LiftStatus::Exact);
+        assert!(matches!(
+            lifted[0].effects.as_slice(),
+            [Effect::Write {
+                value: Value::PowerFloat {
+                    op: crate::ir::PowerFloatOp::Add,
+                    single: false,
+                    ..
+                },
+                ..
             }]
-        );
+        ));
     }
 
     #[test]
