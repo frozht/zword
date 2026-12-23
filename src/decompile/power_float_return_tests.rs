@@ -47,8 +47,9 @@ fn text(code: &[&[u8]]) -> String {
 fn a_value_loaded_into_f1_is_the_result_not_the_address_in_r3() {
     // lis r3,1; addi r3,r3,0x100; lfs f1,0(r3); blr
     let text = text(&[LIS_R3_1, ADDI_R3_0X100, LFS_F1_R3, BLR]);
-    assert!(text.contains("return /*"), "{text}");
-    assert!(text.contains("__ppc_lfs"), "{text}");
+    // The result is the float read from the address, not the address.
+    assert!(text.contains("return *(float*)0x10100;"), "{text}");
+    assert!(text.contains("double sub_10000("), "{text}");
     assert!(!text.contains("return 0x10100"), "{text}");
 }
 
@@ -68,4 +69,14 @@ fn a_scratch_copy_in_r9_does_not_make_a_seven_argument_call() {
         !text.contains("ppc_r7") && !text.contains("ppc_r8"),
         "{text}"
     );
+}
+
+#[test]
+fn a_callee_saved_vector_register_save_is_not_shown() {
+    // li r0,-240; stvx v27,r1,r0; li r3,1; blr
+    const LI_R0: &[u8] = &[0x38, 0x00, 0xff, 0x10];
+    const STVX_V27: &[u8] = &[0x7f, 0x61, 0x01, 0xce];
+    let text = text(&[LI_R0, STVX_V27, LI_R3_1, BLR]);
+    assert!(text.contains("saves of ppc_v27 not shown"), "{text}");
+    assert!(!text.contains("uint128_t"), "{text}");
 }

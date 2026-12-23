@@ -1181,6 +1181,7 @@ pub(crate) fn register_root_bits(root: &str) -> u8 {
     if root.starts_with("xmm")
         || root.starts_with("r5900_r")
         || aarch64_vector_index(root).is_some()
+        || power_vector_index(root).is_some()
     {
         128
     } else if matches!(
@@ -1207,6 +1208,14 @@ pub(crate) fn register_root_bits(root: &str) -> u8 {
     } else {
         64
     }
+}
+
+/// The number of a PowerPC vector (VMX) register root, `ppc_v0` to
+/// `ppc_v31`: a 128-bit register.
+pub(crate) fn power_vector_index(root: &str) -> Option<u8> {
+    let number = root.strip_prefix("ppc_v")?;
+    let value = number.parse::<u8>().ok()?;
+    (value < 32 && number == value.to_string()).then_some(value)
 }
 
 pub(crate) fn aarch64_vector_index(root: &str) -> Option<u8> {
@@ -2193,7 +2202,8 @@ impl CallConvention {
                     | "fs11"
             ),
             // 64-bit PowerPC ELF ABIs: r1, r2 (TOC), r13 (thread pointer),
-            // r14-r31 and f14-f31 are nonvolatile.
+            // r14-r31, f14-f31 and the vector registers v20-v31 are
+            // nonvolatile.
             Self::Ppc64ElfV2 | Self::Ppc64ElfV1 => {
                 root.strip_prefix("ppc_r").is_some_and(|number| {
                     number
@@ -2201,10 +2211,11 @@ impl CallConvention {
                         .is_ok_and(|n| matches!(n, 1 | 2 | 13 | 14..=31))
                 }) || root.strip_prefix("ppc_f").is_some_and(|number| {
                     number.parse::<u8>().is_ok_and(|n| (14..=31).contains(&n))
-                })
+                }) || power_vector_index(root).is_some_and(|n| n >= 20)
             }
             // System V PowerPC: r1, r2 (thread pointer), r13 (small data),
-            // r14-r31 and f14-f31 are nonvolatile.
+            // r14-r31, f14-f31 and the vector registers v20-v31 are
+            // nonvolatile.
             Self::Ppc32Sysv => {
                 root.strip_prefix("ppc32_r").is_some_and(|number| {
                     number
@@ -2212,7 +2223,7 @@ impl CallConvention {
                         .is_ok_and(|n| matches!(n, 1 | 2 | 13 | 14..=31))
                 }) || root.strip_prefix("ppc_f").is_some_and(|number| {
                     number.parse::<u8>().is_ok_and(|n| (14..=31).contains(&n))
-                })
+                }) || power_vector_index(root).is_some_and(|n| n >= 20)
             }
             // SPARC: the window keeps the ins and locals; %sp and the
             // application and system globals are not changed by a callee.
@@ -4477,7 +4488,25 @@ pub(crate) fn power_defined_domain_partial(instruction: &InstructionIr) -> bool 
                 destination: Location::Register { slice },
                 ..
             },
-        ] => power_root(&slice.root),
+        ] => power_root(&slice.root) || power_vector_index(&slice.root).is_some(),
+        // `stvx`/`stvxl`: the quadword store of a vector register, exact
+        // at an aligned address (the hardware clears the low four bits).
+        [
+            Effect::Write {
+                destination: Location::Memory { bits: 128, .. },
+                value: Value::ByteSwap {
+                    value, bits: 128, ..
+                },
+                ..
+            },
+        ] => matches!(
+            value.as_ref(),
+            Value::Read { location }
+                if matches!(
+                    location.as_ref(),
+                    Location::Register { slice } if power_vector_index(&slice.root).is_some()
+                )
+        ),
         _ => false,
     }
 }

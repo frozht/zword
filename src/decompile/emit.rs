@@ -1470,14 +1470,21 @@ fn hide_saves(
                 CallConvention::Ppc64ElfV2 | CallConvention::Ppc64ElfV1 | CallConvention::Ppc32Sysv
             );
             let mips = crate::mips64_ir::convention_variant(convention);
-            let width: u16 = if convention == CallConvention::Ppc32Sysv
+            let width: u16 = if power && root.starts_with("ppc_v") {
+                // A PowerPC vector register (callee-saved v20-v31) is 128
+                // bits, and its save is a 16-byte `stvx` slot.
+                128
+            } else if power && root.starts_with("ppc_f") {
+                64
+            } else if convention == CallConvention::Ppc32Sysv
                 || matches!(
                     convention,
                     CallConvention::I386(_)
                         | CallConvention::Aapcs32
                         | CallConvention::Aapcs32Vfp
                         | CallConvention::M68kGcc
-                ) {
+                )
+            {
                 32
             } else if let Some(variant) = mips {
                 u16::from(variant.gpr_bits())

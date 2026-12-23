@@ -361,6 +361,9 @@ fn populate(ir: &FunctionIr, result: &mut FunctionSsa) -> Result<(), SsaIssue> {
                 {
                     Clobber::None
                 }
+                // A PowerPC result exact on its defined domain (`divw`, the
+                // aligned `lvx` and `stvx`) leaves the rest of the state alone.
+                _ if crate::ir::power_defined_domain_partial(instruction) => Clobber::None,
                 _ if instruction.status != LiftStatus::Exact => Clobber::All,
                 _ => Clobber::None,
             };

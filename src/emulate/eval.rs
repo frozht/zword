@@ -364,6 +364,27 @@ fn msb(value: u128, bits: u16) -> bool {
     bits > 0 && (value >> (bits - 1)) & 1 == 1
 }
 
+fn compare_predicate(
+    predicate: crate::ir::MipsPredicate,
+    left: u128,
+    right: u128,
+    bits: u16,
+) -> bool {
+    use crate::ir::MipsPredicate::*;
+    let (left, right) = (left & mask(bits), right & mask(bits));
+    let (signed_left, signed_right) = (signed(left, bits), signed(right, bits));
+    match predicate {
+        Eq => left == right,
+        Ne => left != right,
+        Lt => signed_left < signed_right,
+        Ge => signed_left >= signed_right,
+        Le => signed_left <= signed_right,
+        Gt => signed_left > signed_right,
+        Ltu => left < right,
+        Geu => left >= right,
+    }
+}
+
 fn even_parity(value: u128) -> bool {
     (value as u8).count_ones().is_multiple_of(2)
 }
@@ -642,7 +663,21 @@ impl<'m, 'r, 'a> Exec<'m, 'r, 'a> {
                 // whatever the condition).
                 let yes = self.value(when_true)?;
                 let no = self.value(when_false)?;
-                if self.condition(condition)? { yes } else { no }
+                let taken = match condition {
+                    // Two integers of the operands' width (PowerPC
+                    // compares and vector lane compares, RISC-V SLT).
+                    SelectCondition::Compare {
+                        predicate,
+                        operands,
+                    } => {
+                        let width = Self::width(&operands[0])?;
+                        let left = self.value(&operands[0])?;
+                        let right = self.value(&operands[1])?;
+                        compare_predicate(*predicate, left, right, width)
+                    }
+                    other => self.condition(other)?,
+                };
+                if taken { yes } else { no }
             }
             Value::Aarch64Intrinsic { op, operands } => {
                 let widths = op.operand_bits();

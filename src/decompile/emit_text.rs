@@ -31,6 +31,9 @@ mod objects;
 
 #[path = "power_float.rs"]
 pub(crate) mod power_float;
+#[cfg(test)]
+#[path = "power_float_text_tests.rs"]
+mod power_float_text_tests;
 #[path = "scalar_float.rs"]
 pub(crate) mod scalar_float;
 
@@ -5292,7 +5295,7 @@ impl Printer<'_> {
             Op::Store { addr, v, .. } => {
                 let bits = self.bits(*v);
                 let big_endian = bits > 8
-                    && is_standard(bits)
+                    && (is_standard(bits) || bits == 128)
                     && emit::big_endian_memory(self.summary.convention);
                 if big_endian {
                     // Big-endian code stores the swap of the value; a store
@@ -5891,7 +5894,9 @@ impl Printer<'_> {
                         emit::float_returned_register(function, values).unwrap_or_default();
                     line.text
                         .push_str(if target.is_some() { ", " } else { " " });
-                    if self.scalar.is_some() {
+                    if self.scalar.is_some()
+                        || self.power_float.is_some_and(|plan| plan.returns_float())
+                    {
                         self.operand(line, value, TOP);
                     } else {
                         self.float_label(line, lane, &register, origin, None);
@@ -8884,6 +8889,13 @@ impl Printer<'_> {
                     .map_or("xmm0", |convention| convention.return_register());
                 if let Some(plan) = self.scalar {
                     plan.ty()
+                } else if self.power_float.is_some_and(|plan| plan.returns_float()) {
+                    // The text returns the floating-point value itself.
+                    if lane == FloatLane::Float {
+                        "float"
+                    } else {
+                        "double"
+                    }
                 } else {
                     self.float_label(&mut line, lane, register, EMPTY_ORIGIN, None);
                     match lane {
@@ -10693,8 +10705,12 @@ fn emit_with(
     } else {
         None
     };
-    let power_float =
-        power_float::Plan::prove(function, &tree, emit::big_endian_memory(summary.convention));
+    let power_float = power_float::Plan::prove(
+        function,
+        &tree,
+        calls,
+        emit::big_endian_memory(summary.convention),
+    );
     let arm32_s0 = if profile
         .passes
         .contains(super::profile::PassSet::ARM32_CALL_ARGUMENTS)

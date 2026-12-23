@@ -702,6 +702,7 @@ impl Lifter {
             48 | 49 | 52 | 53 | 59 | 63 => {
                 return crate::power_fp_ir::lift_fp(instruction, word, self.variant);
             }
+            4 => return crate::power_vmx_ir::lift_vmx(instruction, word, self.variant),
             _ => {}
         }
         let _ = (r, m);
@@ -1745,6 +1746,11 @@ impl Lifter {
             }
             "lfsx" | "lfsux" | "stfsx" | "stfsux" | "lfiwax" | "lfiwzx" | "stfiwx" => {
                 return crate::power_fp_ir::lift_fp(instruction, word, self.variant);
+            }
+            "lvx" | "lvxl" | "stvx" | "stvxl" | "lvsl" | "lvsr" | "lvebx" | "lvehx" | "lvewx"
+            | "stvebx" | "stvehx" | "stvewx" | "lvlx" | "lvrx" | "lvlxl" | "lvrxl" | "stvlx"
+            | "stvrx" | "stvlxl" | "stvrxl" => {
+                return crate::power_vmx_ir::lift_vmx(instruction, word, self.variant);
             }
             "stwcx." | "stdcx." | "stbcx." | "sthcx." => {
                 return Some((

@@ -14,8 +14,9 @@
 //! The proof is a greatest fixed point: every candidate is assumed to
 //! qualify and is removed when an operand or a reader does not.
 
+use super::super::calls::CallTable;
 use super::super::emit::{self, Node, Stmt, Tree, VarIx};
-use super::super::hir::{Function, IntrinsicDef, Op, ValueId, ValueOp};
+use super::super::hir::{Function, IntrinsicDef, Op, RetLoc, Terminator, ValueId, ValueOp};
 use crate::ir::PowerFloatOp;
 
 /// The precision a floating-point value has: PowerPC holds a single widened
@@ -43,6 +44,11 @@ pub(super) struct Plan {
     printable: Vec<bool>,
     /// The type of each local that holds only floating-point values.
     locals: Vec<Option<Lane>>,
+    /// Every return that shows F1 returns a floating-point value, so the
+    /// function is declared to return one.
+    returns: bool,
+    /// Some return shows F1.
+    shows_f1: bool,
 }
 
 /// The operation and precision of a `PowerFloat` intrinsic value.
@@ -106,8 +112,29 @@ fn produces_float(op: PowerFloatOp) -> bool {
 }
 
 impl Plan {
-    /// The plan of a function, when it has a `PowerFloat` operation.
-    pub(super) fn prove(function: &Function, tree: &Tree, big_endian: bool) -> Option<Self> {
+    /// The plan of a function, when it has a `PowerFloat` operation. A
+    /// value the function returns in F1 is a floating-point value when every
+    /// such return is; otherwise none is, and the returns show bits.
+    pub(super) fn prove(
+        function: &Function,
+        tree: &Tree,
+        calls: &CallTable,
+        big_endian: bool,
+    ) -> Option<Self> {
+        let plan = Self::solve(function, tree, calls, big_endian, true)?;
+        if plan.returns || !plan.shows_f1 {
+            return Some(plan);
+        }
+        Self::solve(function, tree, calls, big_endian, false)
+    }
+
+    fn solve(
+        function: &Function,
+        tree: &Tree,
+        calls: &CallTable,
+        big_endian: bool,
+        f1_is_float: bool,
+    ) -> Option<Self> {
         let count = function.values.len();
         let operations: Vec<ValueId> = (0..count as ValueId)
             .filter(|&id| operation(function, id).is_some())
@@ -117,21 +144,80 @@ impl Plan {
         }
         let mut readers: Vec<Vec<ValueId>> = vec![Vec::new(); count];
         let mut outside = vec![false; count];
+        let mut f1_returns: Vec<ValueId> = Vec::new();
         for block in &function.blocks {
-            for &id in block.phis.iter().chain(&block.body) {
+            for &id in &block.phis {
                 function
                     .value(id)
                     .op
                     .for_each_operand(|operand| readers[operand as usize].push(id));
             }
-            block
-                .term
-                .for_each_operand(|operand| outside[operand as usize] = true);
+            // What a statement reads is what the text shows of it: a call
+            // lists registers it passes no argument in.
+            let mut shown = Vec::new();
+            for &id in &block.body {
+                emit::printed_operands(function, calls, id, &mut shown);
+                for &operand in &shown {
+                    readers[operand as usize].push(id);
+                }
+            }
+            match &block.term {
+                // The registers a return only observes are not shown.
+                Terminator::Return { values, target, .. } => {
+                    let shown = emit::float_returned(function, values);
+                    for &(location, value) in values.iter() {
+                        match location {
+                            RetLoc::Live(_) | RetLoc::Preserved(_) | RetLoc::Memory(_) => {}
+                            // F1 is shown as a floating-point value where the
+                            // function returns one; elsewhere a return only
+                            // observes it.
+                            RetLoc::Vector(var) if function.var_is(var, "ppc_f1") => {
+                                if shown == Some(value) {
+                                    f1_returns.push(value);
+                                    if !f1_is_float {
+                                        outside[value as usize] = true;
+                                    }
+                                }
+                            }
+                            _ => outside[value as usize] = true,
+                        }
+                    }
+                    if let Some(target) = target {
+                        outside[*target as usize] = true;
+                    }
+                }
+                term => term.for_each_operand(|operand| outside[operand as usize] = true),
+            }
+        }
+        // A join nothing printed reads (the registers a return only
+        // observes) does not constrain the values that reach it.
+        let mut live = vec![false; count];
+        loop {
+            let mut changed = false;
+            for id in 0..count {
+                if live[id] {
+                    continue;
+                }
+                let read = outside[id]
+                    || readers[id].iter().any(|&reader| {
+                        !matches!(function.value(reader).op, Op::Phi { .. })
+                            || live[reader as usize]
+                    });
+                if read {
+                    live[id] = true;
+                    changed = true;
+                }
+            }
+            if !changed {
+                break;
+            }
         }
         let mut plan = Plan {
             lanes: vec![None; count],
             printable: vec![false; count],
             locals: vec![None; tree.vars.len()],
+            returns: false,
+            shows_f1: !f1_returns.is_empty(),
         };
         // Candidates: every operation, and every join of values.
         let mut qualifies = vec![false; count];
@@ -193,6 +279,7 @@ impl Plan {
                             &readers[id as usize],
                             outside[id as usize],
                             &qualifies,
+                            &live,
                             &plan,
                             function,
                         );
@@ -205,6 +292,7 @@ impl Plan {
                             &readers[id as usize],
                             outside[id as usize],
                             &qualifies,
+                            &live,
                             &plan,
                             function,
                         );
@@ -241,6 +329,9 @@ impl Plan {
                 plan.lanes[id as usize] = Some(Lane::Double);
             }
         }
+        plan.returns = f1_is_float
+            && !f1_returns.is_empty()
+            && f1_returns.iter().all(|&value| plan.lane(value).is_some());
         plan.type_locals(function, tree);
         Some(plan)
     }
@@ -315,6 +406,11 @@ impl Plan {
         self.printable.get(id as usize).copied().unwrap_or(false)
     }
 
+    /// Whether the function returns a floating-point value in F1.
+    pub(super) fn returns_float(&self) -> bool {
+        self.returns
+    }
+
     /// The type of a local that holds only floating-point values.
     pub(super) fn local(&self, var: VarIx) -> Option<&'static str> {
         self.locals
@@ -340,15 +436,19 @@ fn readers_ok(
     readers: &[ValueId],
     read_outside: bool,
     qualifies: &[bool],
+    live: &[bool],
     plan: &Plan,
     function: &Function,
 ) -> bool {
     !read_outside
         && readers.iter().all(|&reader| {
             if let Op::Phi { .. } = function.value(reader).op {
-                qualifies[reader as usize]
+                qualifies[reader as usize] || !live[reader as usize]
             } else if operation(function, reader).is_some() {
                 plan.printable[reader as usize] && qualifies[reader as usize]
+            } else if let Op::FloatCmp { compare, .. } = function.value(reader).op {
+                // The relation shows the operands of its compare.
+                plan.printable[compare as usize] && qualifies[compare as usize]
             } else {
                 false
             }
