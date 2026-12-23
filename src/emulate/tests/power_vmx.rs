@@ -377,33 +377,25 @@ fn unmodelled_vector_instructions_bound_only_their_destination() {
         assert_eq!(registers, &["ppc_v3"], "{name}");
         assert!(!memory && !flags, "{name}");
     }
-    // Floating-point lane ops, vperm, and vcfsx lift to Exact PowerVector values.
+    // Floating-point lane ops, vperm, vcfsx, vexptefp, vlogefp, and vcmpbfp. lift to Exact.
     for (word, name) in [
         (va(3, 1, 2, 4, 46), "vmaddfp"),
         (vx(3, 1, 2, 10), "vaddfp"),
         (va(3, 1, 2, 4, 43), "vperm"),
         (vx(3, 0, 2, 842), "vcfsx"),
+        (vx(3, 0, 2, 394), "vexptefp"),
+        (vx(3, 0, 2, 458), "vlogefp"),
+        (vx(3, 1, 2, 966 | 1 << 10), "vcmpbfp."),
     ] {
         let lifted = lift(&[word]);
         assert_eq!(lifted[0].status, LiftStatus::Exact, "{name}");
     }
-    // A record-form float compare also bounds CR6; a Cell unaligned store
-    // bounds memory and no register.
-    let lifted = lift(&[vx(3, 1, 2, 966 | 1 << 10)]);
+    // mfvscr bounds only its destination register.
+    let lifted = lift(&[vx(3, 0, 0, 1540)]);
     let [Effect::BoundedOpaque { registers, .. }] = lifted[0].effects.as_slice() else {
-        panic!("vcmpbfp.");
+        panic!("mfvscr");
     };
-    assert_eq!(registers.len(), 5);
-    let lifted = lift(&[x31(3, 4, 5, 647)]);
-    let [
-        Effect::BoundedOpaque {
-            registers, memory, ..
-        },
-    ] = lifted[0].effects.as_slice()
-    else {
-        panic!("stvlx");
-    };
-    assert!(registers.is_empty() && *memory);
+    assert_eq!(registers, &["ppc_v3"]);
 }
 
 #[test]
@@ -481,4 +473,149 @@ fn element_load_and_stores_follow_big_endian_lane_order() {
     assert_eq!(lifted[0].status, LiftStatus::Exact);
     assert_eq!(memory.read_value(DATA + 0x4a, 8).unwrap(), 0x0a);
     assert_eq!(memory.read_value(DATA + 0x4b, 8).unwrap(), 0x0b);
+    // lvebx v3, r3, r4 at +0x25 -> element 5 = 0x05.
+    machine.set("ppc_r4", 0x25);
+    let lifted = run(&[x31(3, 3, 4, 7)], &mut machine, &mut memory);
+    assert_eq!(lifted[0].status, LiftStatus::Partial);
+    assert_eq!(vr(&machine, 3), 0x0000_0000_0005_0000_0000_0000_0000_0000);
+    // lvehx v4, r3, r4 at +0x29 -> align_down 2 to +0x28, element 4 = 0x0809.
+    machine.set("ppc_r4", 0x29);
+    let lifted = run(&[x31(4, 3, 4, 39)], &mut machine, &mut memory);
+    assert_eq!(lifted[0].status, LiftStatus::Partial);
+    assert_eq!(vr(&machine, 4), 0x0000_0000_0000_0000_0809_0000_0000_0000);
+}
+
+#[test]
+fn saturating_arith_pack_sum_bounds_and_unaligned_stores() {
+    let mut machine = Machine::default();
+    let mut memory = memory();
+    // vadduws
+    setv(&mut machine, 1, 0xffff_fffe_0000_0005_8000_0000_0000_0000);
+    setv(&mut machine, 2, 0x0000_0005_0000_0006_8000_0000_0000_0001);
+    run(&[vx(3, 1, 2, 640)], &mut machine, &mut memory);
+    assert_eq!(vr(&machine, 3), 0xffff_ffff_0000_000b_ffff_ffff_0000_0001);
+    // vsubuws
+    run(&[vx(4, 1, 2, 1664)], &mut machine, &mut memory);
+    assert_eq!(vr(&machine, 4), 0xffff_fff9_0000_0000_0000_0000_0000_0000);
+    // vpkswss
+    setv(&mut machine, 1, 0x0000_7fff_0000_8000_ffff_8000_ffff_7fff);
+    setv(&mut machine, 2, 0x7fff_ffff_8000_0000_0000_0001_ffff_ffff);
+    run(&[vx(5, 1, 2, 462)], &mut machine, &mut memory);
+    assert_eq!(vr(&machine, 5), 0x7fff_7fff_8000_8000_7fff_8000_0001_ffff);
+    // vsumsws: 0x7fff_0000 + 0x7fff_0000 + 0 + 0 + 0 -> saturates to i32::MAX.
+    setv(&mut machine, 1, 0x7fff_0000_7fff_0000_0000_0000_0000_0000);
+    setv(&mut machine, 2, 0);
+    run(&[vx(6, 1, 2, 1928)], &mut machine, &mut memory);
+    assert_eq!(vr(&machine, 6), 0x0000_0000_0000_0000_0000_0000_7fff_ffff);
+    // vsumsws without saturation: 10 + (-3) + 5 + (-2) + 7 = 17.
+    setv(&mut machine, 1, 0x0000_000a_ffff_fffd_0000_0005_ffff_fffe);
+    setv(&mut machine, 2, 7);
+    run(&[vx(7, 1, 2, 1928)], &mut machine, &mut memory);
+    assert_eq!(vr(&machine, 7), 17);
+    // vcmpbfp.: lane0 in bounds (1.0 vs 2.0), lane1 > b (3.0 vs 2.0 -> bit31),
+    // lane2 < -b (-3.0 vs 2.0 -> bit30), lane3 both (0.0 vs -1.0 -> bit31|bit30).
+    let f = |x: f32| u128::from(x.to_bits());
+    setv(
+        &mut machine,
+        1,
+        (f(1.0) << 96) | (f(3.0) << 64) | (f(-3.0) << 32) | f(0.0),
+    );
+    setv(
+        &mut machine,
+        2,
+        (f(2.0) << 96) | (f(2.0) << 64) | (f(2.0) << 32) | f(-1.0),
+    );
+    run(&[vx(8, 1, 2, 966 | 1 << 10)], &mut machine, &mut memory);
+    assert_eq!(vr(&machine, 8), 0x0000_0000_8000_0000_4000_0000_c000_0000);
+    assert_eq!(machine.register("ppc_cr6_eq"), 0);
+    // All in bounds sets CR6[EQ] = 1.
+    setv(
+        &mut machine,
+        2,
+        (f(2.0) << 96) | (f(4.0) << 64) | (f(4.0) << 32) | f(1.0),
+    );
+    run(&[vx(8, 1, 2, 966 | 1 << 10)], &mut machine, &mut memory);
+    assert_eq!(vr(&machine, 8), 0);
+    assert_eq!(machine.register("ppc_cr6_eq"), 1);
+    assert_eq!(machine.register("ppc_cr6_lt"), 0);
+    // Cell stvlx / stvrx round-trip at unaligned +0x63 and +0x73.
+    machine.set("ppc_r3", u128::from(DATA));
+    machine.set("ppc_r4", 0x60);
+    setv(&mut machine, 9, u128::MAX);
+    run(
+        &[x31(9, 3, 4, 231), {
+            // write sentinel FF..FF at +0x70 too via stvx r4=0x70 below
+            x31(9, 3, 4, 231)
+        }],
+        &mut machine,
+        &mut memory,
+    );
+    machine.set("ppc_r4", 0x70);
+    run(&[x31(9, 3, 4, 231)], &mut machine, &mut memory);
+    setv(&mut machine, 1, A);
+    machine.set("ppc_r4", 0x63);
+    let lifted = run(&[x31(1, 3, 4, 647)], &mut machine, &mut memory);
+    assert_eq!(lifted[0].status, LiftStatus::Exact);
+    machine.set("ppc_r4", 0x73);
+    let lifted = run(&[x31(1, 3, 4, 679)], &mut machine, &mut memory);
+    assert_eq!(lifted[0].status, LiftStatus::Exact);
+    // Untouched prefix [0x60..0x63] stays 0xff; payload [0x63..0x73] is A; suffix [0x73..0x80] stays 0xff.
+    for i in 0..3u64 {
+        assert_eq!(memory.read_value(DATA + 0x60 + i, 8).unwrap(), 0xff);
+    }
+    let a_bytes = A.to_be_bytes();
+    for (i, &expected) in a_bytes.iter().enumerate() {
+        assert_eq!(
+            memory.read_value(DATA + 0x63 + i as u64, 8).unwrap(),
+            u128::from(expected)
+        );
+    }
+    for i in 3..16u64 {
+        assert_eq!(memory.read_value(DATA + 0x70 + i, 8).unwrap(), 0xff);
+    }
+    // stvrx with sh == 0 leaves memory unchanged; stvlx with sh == 0 writes all 16 bytes.
+    machine.set("ppc_r4", 0x60);
+    setv(&mut machine, 2, B);
+    run(&[x31(2, 3, 4, 679)], &mut machine, &mut memory);
+    assert_eq!(memory.read_value(DATA + 0x60, 8).unwrap(), 0xff);
+    run(&[x31(2, 3, 4, 647)], &mut machine, &mut memory);
+    assert_eq!(memory.read_value(DATA + 0x60, 8).unwrap(), 0xf0);
+}
+
+#[test]
+fn vrsave_and_string_word_immediate_round_trip() {
+    let mut machine = Machine::default();
+    let mut memory = memory();
+    // mtspr 256, r3 ; mfspr r4, 256
+    machine.set("ppc_r3", 0xdead_beef_1234_5678);
+    let lifted = run(&[0x7c60_43a6, 0x7c80_42a6], &mut machine, &mut memory);
+    assert!(lifted.iter().all(|i| i.status == LiftStatus::Exact));
+    assert_eq!(machine.register("ppc_r4"), 0x1234_5678);
+    // stswi r5, r3, 16 ; lswi r8, r3, 7 ; stswi r5, r3, 7 (memory-bounded)
+    machine.set("ppc_r3", u128::from(DATA + 0x90));
+    machine.set("ppc_r5", 0x0102_0304);
+    machine.set("ppc_r6", 0x0506_0708);
+    machine.set("ppc_r7", 0x090a_0b0c);
+    machine.set("ppc_r8", 0x0d0e_0f10);
+    let lifted = run(&[0x7ca3_85aa, 0x7d03_3caa], &mut machine, &mut memory);
+    assert!(lifted.iter().all(|i| i.status == LiftStatus::Exact));
+    for (i, b) in (1u8..=16).enumerate() {
+        assert_eq!(
+            memory.read_value(DATA + 0x90 + i as u64, 8).unwrap(),
+            u128::from(b)
+        );
+    }
+    assert_eq!(machine.register("ppc_r8"), 0x0102_0304);
+    assert_eq!(machine.register("ppc_r9"), 0x0506_0700);
+    let bounded_stswi = lift(&[0x7ca3_3daa]);
+    assert_eq!(bounded_stswi[0].status, LiftStatus::Partial);
+    let [
+        Effect::BoundedOpaque {
+            registers, memory, ..
+        },
+    ] = bounded_stswi[0].effects.as_slice()
+    else {
+        panic!("expected bounded stswi for nb=7");
+    };
+    assert!(registers.is_empty() && *memory);
 }

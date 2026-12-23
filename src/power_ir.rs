@@ -77,6 +77,8 @@ pub(crate) const CA: &str = "ppc_ca";
 /// XER's other bits (32 bits held; the SO and CA positions of this root
 /// are not used).
 pub(crate) const XER: &str = "ppc_xer";
+/// Vector register save mask (SPR 256), 32 bits.
+const VRSAVE: &str = "ppc_vrsave";
 const XER_SO_BIT: u32 = 31;
 const XER_CA_BIT: u32 = 29;
 
@@ -1827,6 +1829,128 @@ impl Lifter {
                         memory: false,
                     }],
                 ));
+            }
+            "mfspr" if ((word >> 11) & 31) << 5 | ((word >> 16) & 31) == 256 => exact(vec![
+                self.write(t, self.widen(read_loc(reg(VRSAVE, 0, 32)), false)),
+            ]),
+            "mtspr" if ((word >> 11) & 31) << 5 | ((word >> 16) & 31) == 256 => {
+                exact(vec![write_loc(reg(VRSAVE, 0, 32), self.read32(t))])
+            }
+            "lswi" if !self.variant.little_endian() => {
+                let nb = match b {
+                    0 => 32usize,
+                    n => usize::from(n),
+                };
+                let mut effects = Vec::new();
+                let mut offset = 0usize;
+                let mut reg_index = usize::from(t);
+                while offset < nb {
+                    let take = (nb - offset).min(4);
+                    let value = if take == 4 {
+                        self.load(self.address(a, offset as i64), 32, false)
+                    } else {
+                        let first = self.load(self.address(a, offset as i64), 8, false);
+                        let mut word_val = binary(
+                            BinaryOp::ShiftLeft,
+                            extend(first, 32, false),
+                            constant(24, 32),
+                            32,
+                        );
+                        for j in 1..take {
+                            let byte = self.load(self.address(a, (offset + j) as i64), 8, false);
+                            let shifted = binary(
+                                BinaryOp::ShiftLeft,
+                                extend(byte, 32, false),
+                                constant(((3 - j) * 8) as u64, 32),
+                                32,
+                            );
+                            word_val = binary(BinaryOp::Or, word_val, shifted, 32);
+                        }
+                        word_val
+                    };
+                    effects.push(self.write((reg_index & 31) as u8, self.widen(value, false)));
+                    offset += take;
+                    reg_index += 1;
+                }
+                exact(effects)
+            }
+            "stswi" if !self.variant.little_endian() => {
+                let nb = match b {
+                    0 => 32usize,
+                    n => usize::from(n),
+                };
+                // `ssa_build` allows one memory write per instruction, so
+                // pack exact power-of-two byte counts into a single store and
+                // tightly bound the remaining lengths to memory only.
+                let address = self.address(a, 0);
+                let r = |i: usize| self.read32(((usize::from(t) + i) & 31) as u8);
+                let (bits, value) = match nb {
+                    1 => (
+                        8,
+                        extend(
+                            binary(BinaryOp::ShiftRight, r(0), constant(24, 32), 32),
+                            8,
+                            false,
+                        ),
+                    ),
+                    2 => (
+                        16,
+                        extend(
+                            binary(BinaryOp::ShiftRight, r(0), constant(16, 32), 32),
+                            16,
+                            false,
+                        ),
+                    ),
+                    4 => (32, r(0)),
+                    8 => {
+                        let hi = binary(
+                            BinaryOp::ShiftLeft,
+                            extend(r(0), 64, false),
+                            constant(32, 64),
+                            64,
+                        );
+                        (64, binary(BinaryOp::Or, hi, extend(r(1), 64, false), 64))
+                    }
+                    16 => {
+                        let hi = binary(
+                            BinaryOp::ShiftLeft,
+                            extend(r(0), 128, false),
+                            constant(32, 128),
+                            128,
+                        );
+                        let top = binary(BinaryOp::Or, hi, extend(r(1), 128, false), 128);
+                        let lo = binary(
+                            BinaryOp::ShiftLeft,
+                            extend(r(2), 128, false),
+                            constant(32, 128),
+                            128,
+                        );
+                        let bot = binary(BinaryOp::Or, lo, extend(r(3), 128, false), 128);
+                        (
+                            128,
+                            binary(
+                                BinaryOp::Or,
+                                binary(BinaryOp::ShiftLeft, top, constant(64, 128), 128),
+                                bot,
+                                128,
+                            ),
+                        )
+                    }
+                    _ => {
+                        return Some((
+                            LiftStatus::Partial,
+                            vec![Effect::BoundedOpaque {
+                                reason: "PowerPC stswi is not modelled".to_owned(),
+                                registers: Vec::new(),
+                                segment_bases: Vec::new(),
+                                flags: false,
+                                direction_flag: false,
+                                memory: true,
+                            }],
+                        ));
+                    }
+                };
+                exact(vec![self.store(address, bits, value, false)])
             }
             _ => None,
         };

@@ -546,7 +546,24 @@ pub(crate) fn evaluate_vector(op: PowerVectorOp, values: &[u128]) -> Option<u128
         V::FloatCompareEqual => compare(&|a, b| a == b),
         V::FloatCompareGreaterEqual => compare(&|a, b| a >= b),
         V::FloatCompareGreater => compare(&|a, b| a > b),
-        V::FloatReciprocalEstimate | V::FloatReciprocalSqrtEstimate => None,
+        V::FloatCompareBounds => lanes(&|lane| {
+            let (a, b) = (float(values[0], lane), float(values[1], lane));
+            if !plain(a) || !plain(b) {
+                return None;
+            }
+            let mut bits = 0u32;
+            if a > b {
+                bits |= 0x8000_0000;
+            }
+            if a < -b {
+                bits |= 0x4000_0000;
+            }
+            Some(bits)
+        }),
+        V::FloatReciprocalEstimate
+        | V::FloatReciprocalSqrtEstimate
+        | V::FloatExp2Estimate
+        | V::FloatLog2Estimate => None,
     }
 }
 

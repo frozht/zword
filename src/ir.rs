@@ -3287,6 +3287,10 @@ pub enum PowerVectorOp {
     FloatReciprocalEstimate,
     /// vrsqrtefp: the reciprocal square root estimate of b.
     FloatReciprocalSqrtEstimate,
+    /// vexptefp: the base-2 exponential estimate of b.
+    FloatExp2Estimate,
+    /// vlogefp: the base-2 logarithm estimate of b.
+    FloatLog2Estimate,
     /// vrfin: b rounded to the nearest integral value, ties to even.
     FloatRoundNearest,
     /// vrfiz: toward zero.
@@ -3313,6 +3317,8 @@ pub enum PowerVectorOp {
     FloatCompareGreaterEqual,
     /// vcmpgtfp: a > b.
     FloatCompareGreater,
+    /// vcmpbfp: bit 31 set where a > b, bit 30 set where a < -b.
+    FloatCompareBounds,
 }
 
 impl PowerVectorOp {
@@ -3326,7 +3332,8 @@ impl PowerVectorOp {
             | Self::FloatMinimum
             | Self::FloatCompareEqual
             | Self::FloatCompareGreaterEqual
-            | Self::FloatCompareGreater => 2,
+            | Self::FloatCompareGreater
+            | Self::FloatCompareBounds => 2,
             _ => 1,
         }
     }
@@ -3342,6 +3349,8 @@ impl PowerVectorOp {
             Self::FloatMinimum => "vminfp",
             Self::FloatReciprocalEstimate => "vrefp",
             Self::FloatReciprocalSqrtEstimate => "vrsqrtefp",
+            Self::FloatExp2Estimate => "vexptefp",
+            Self::FloatLog2Estimate => "vlogefp",
             Self::FloatRoundNearest => "vrfin",
             Self::FloatRoundTowardZero => "vrfiz",
             Self::FloatRoundPlusInfinity => "vrfip",
@@ -3354,6 +3363,7 @@ impl PowerVectorOp {
             Self::FloatCompareEqual => "vcmpeqfp",
             Self::FloatCompareGreaterEqual => "vcmpgefp",
             Self::FloatCompareGreater => "vcmpgtfp",
+            Self::FloatCompareBounds => "vcmpbfp",
         }
     }
 
